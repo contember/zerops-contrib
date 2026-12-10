@@ -17,7 +17,7 @@ build/run pipeline in **`zerops.yaml`**. Both are YAML, both mention services, a
 | Answers | *How is this service built and run?* | *Which services exist, with what resources?* |
 | Top-level key | `zerops:` (list of setups) | `project:` and/or `services:` |
 | Applied by | every build/deploy | `zcli project project-import` / `service-import`, or GUI import |
-| Contains | `build`, `deploy`, `run` | `hostname`, `type`, autoscaling, `envSecrets`, `buildFromGit` |
+| Contains | `build`, `deploy`, `run` | `hostname`, `type`, autoscaling, `vault`, `buildFromGit` |
 
 A service must already exist (via import or GUI) before `zerops.yaml` can target it. The
 `setup:` name in `zerops.yaml` matches the service `hostname` unless overridden by

@@ -18,6 +18,7 @@
   - [Restoring](#restoring)
 - [Logging](#logging)
 - [Metrics and observability](#metrics-and-observability)
+- [Platform maintenance](#platform-maintenance)
 - [Production checklist](#production-checklist)
 - [Billing and stopped projects](#billing-and-stopped-projects)
 
@@ -33,6 +34,7 @@ firewall.
 | Backup space | 5 GB | 25 GB |
 | Egress | 100 GB | 3 TB |
 | Failover | limited | comprehensive |
+| Platform maintenance of the core's server | **whole project unreachable from the internet**, services on other servers included | stays reachable |
 | SSL, certificates, balancer, IPv6 | yes | yes |
 
 `corePackage: LIGHT` (default) or `SERIOUS` in the import YAML.
@@ -190,10 +192,15 @@ then multiples of `8 GiB` — it restarts instead (rolling in HA, a short outage
 `minContainers` / `maxContainers`, 1–10, runtimes and Linux containers only. New containers are
 added once vertical scaling reaches its maximum. Set min = max to disable.
 
+**A service with one container is unavailable for a few minutes during platform maintenance of its
+server**; with `minContainers: 2` or more it stays available.
+
 **Your application must be stateless**: no file-based sessions, no local uploads, no in-memory
 state that matters. Otherwise scaling silently breaks behavior.
 
-Managed services scale by the `:single` / `:ha` type variant only, immutable after creation. HA
+Managed services scale by the `:single` / `:ha` type variant only, immutable after creation.
+`:single` is unavailable during platform maintenance of its server; `:ha` stays available with a
+short failover. HA containers are placed on different physical machines when capacity allows. HA
 recovery disconnects the failed container, creates a replacement on different hardware, syncs data
 from healthy copies, and removes the failed one. PostgreSQL HA also exposes read replicas on 5433.
 
@@ -253,8 +260,9 @@ variables in [`service-catalog.md`](service-catalog.md#object-storage). Key poin
 in `zerops.yaml` (catalog entry in [`service-catalog.md`](service-catalog.md)). Operational facts:
 
 - **Not HA, and it pins its users.** Every container of every service that mounts the volume is
-  placed on the volume's machine. A hardware failure or maintenance move stops all of them together;
-  recovery of the data is not guaranteed. Horizontal scaling is capped by that one machine.
+  placed on the volume's machine. A hardware failure or maintenance of that machine stops all of
+  them together, even a service with several containers; recovery of the data is not guaranteed.
+  Horizontal scaling is capped by that one machine.
 - One volume per runtime service; several services can mount the same volume. Runtime containers
   only — not build, not prepare.
 - The service's own maintenance container has the volume at `/data`, with web terminal, file
@@ -324,7 +332,11 @@ to switch on. Manage them at GUI → service → **Backups List & Configuration*
 
 | Covered | Not covered |
 |---|---|
-| PostgreSQL, MariaDB, Qdrant, NATS, Meilisearch, **Local Storage**, **SeaweedFS** | Runtimes, **Object Storage**, **Valkey / KeyDB** (in-memory), **Elasticsearch** (dropped from the list upstream) |
+| PostgreSQL, MariaDB, Qdrant, NATS, Meilisearch, **Local Storage**, **SeaweedFS**, **Valkey** | Runtimes, **Object Storage**, **KeyDB** (legacy), **Elasticsearch** (dropped from the list upstream) |
+
+**Valkey has no backup schedule by default** — the one exception to the daily default. Set a
+schedule on the service or back it up manually if the data must outlive AOF persistence and
+replication. The backup is an RDB snapshot (`valkey-cli --rdb`), gzipped as `.rdb.gz`.
 
 **ClickHouse** is not on the automatic path — use the native `BACKUP ALL …` SQL command as
 superuser, which produces a `.tar.gz`.
@@ -360,15 +372,16 @@ destroyed and the data is unrecoverable.
 
 ### Taking one before a risky change
 
-**There is no `zcli backup` command** — `features/backup.mdx` documents `zcli backup create … --tags`
-but it does not exist in v1.1.0, the current release. The headless path is from inside any container
-in the project:
+**There is no `zcli backup` command** in v1.1.0, the current release. The headless path is from
+inside any container in the project:
 
 ```sh
 zsc backup-create db
 ```
 
-It takes a service name and nothing else. **It cannot set tags**, so a headless backup is untagged —
+It takes a service name and nothing else. `features/backup.mdx` shows
+`zsc backup-create <svc> --tags pre-deploy,protected`, but the `zsc` reference lists no such flag —
+do not rely on it. **Treat it as unable to set tags**, so a headless backup is untagged —
 and per the retention rules above, an untagged manual backup gets no automatic time tag and can be
 pruned. To take a genuinely protected pre-migration backup from outside, use
 `zops backup create db --tag <protected-tag>` (or `zops backup tag` afterwards); otherwise tag it in
@@ -396,8 +409,9 @@ project** — an untested backup is a guess.
 ### When a backup fails
 
 Check the service log around the scheduled time, verify the service is healthy and has resources,
-check `status.zerops.io` for platform incidents, then contact support with the service name, the
-failure time and the logs.
+check `status.zerops.io` for platform incidents and maintenance, then contact support with the
+service name, the failure time and the logs. A scheduled backup whose time falls into platform
+maintenance of its container is skipped and runs at the next scheduled time.
 
 ## Logging
 
@@ -492,6 +506,25 @@ APM through the ELK stack: set `ELASTIC_APM_ACTIVE=true` (it defaults to `false`
 `ELASTIC_APM_SERVICE_NAME`, `ELASTIC_APM_SERVER_URL` and `ELASTIC_APM_SECRET_TOKEN` from the GUI,
 then restart the service. Traces appear in Kibana under *Applications → Traces*.
 
+## Platform maintenance
+
+Zerops restarts or moves containers for server maintenance (security updates are the most frequent reason) about
+once a month per region, at any time of day, **unannounced**. A container is down 3–10 minutes.
+
+- **Kept:** disk data, deployed version, env vars, hostname, IPs. **Lost:** memory, open
+  connections, in-flight requests and jobs — the app must start cleanly and clients must retry.
+- **While its server is in maintenance:** deploys, restarts, stops and env changes that need the
+  container wait and then finish; autoscaling of its containers is paused; a scheduled backup
+  falling into the downtime is skipped.
+- **Unaffected:** object storage. A Zerops Box workspace is down (its sandboxes are parked first).
+- **HA setup** (Serious Core, `:ha` on every managed service, `minContainers: 2+` on every runtime,
+  no Local storage volume) stays available with a short failover: connections drop and DB writes can
+  fail for a few seconds.
+- **Diagnosing a past outage:** the GUI shows a *Hardware maintenance* badge during it;
+  `status.zerops.io` (UTC, RSS only) logs maintenance per region, never per service. No uptime
+  guarantee; maintenance downtime gives no compensation claim. Contact support when an HA setup was
+  down longer than a failover, a service did not come back, or no maintenance matches.
+
 ## Production checklist
 
 **Databases**
@@ -505,18 +538,23 @@ then restart the service. Traces appear in Kibana under *Applications → Traces
 
 **Application services**
 
-- `minContainers: 2+` for throughput and crash tolerance. (Rolling deploys are already
-  zero-downtime at any count — don't conflate the two.)
+- `minContainers: 2+` for throughput, crash tolerance and availability during platform
+  maintenance. (Rolling deploys are already zero-downtime at any count — don't conflate the two.)
 - `deploy.readinessCheck` **and** `run.healthCheck` configured.
 - `cpuMode: DEDICATED`.
 - Structured logging, debug mode off.
 - Separate projects for dev / staging / production.
-- Serious Core.
+- Serious Core — the project stays reachable during platform maintenance.
+
+A setup that misses any of Serious Core, the `:ha` variant on every managed service, or
+`minContainers: 2+` on every runtime is unavailable for a few minutes during platform maintenance.
+So is every runtime that mounts a Local storage volume.
 
 **Remove the dev scaffolding**
 
 - Mailpit (`type: alpine@3.20` + `buildFromGit: …/recipe-mailpit`) → a real SMTP provider.
-  Non-secret settings in `run.envVariables`, the key in `envSecrets`.
+  Non-secret settings in `run.envVariables`, the key as a sensitive `vault` entry in the import
+  YAML (`SMTP_PASSWORD: {value: …, sensitive: true}`).
 - Adminer → delete it, or at minimum turn off `enableSubdomainAccess` and reach it over the VPN.
 
 **Stateless design**
@@ -562,3 +600,17 @@ dedicated IPv4 are **monthly subscriptions charged in advance**, renewing on the
   IPv4 at once; the paid period stays with the organization for any project to reuse. One dedicated
   IPv4 per project; the fee is never refunded.
 - Turn on automatic top-ups so production never hits the stop path.
+
+**Project transfer** to another organization is not self-service — Zerops support performs it.
+The project moves with no downtime, restarts or address changes and stays in its location; its
+subscriptions (core, dedicated IPv4) move with it, the current paid period included, unrefunded to
+the old organization. Usage is billed to the new organization from the transfer onwards. After it:
+
+- Owners and Admins of the new organization have access at once; Developers and Guests need a
+  project role override. Members of the old organization lose access.
+- **Integration tokens limited to this project, ZCP keys included, are deleted** — create new ones.
+  Tokens with access to several projects keep working without this project.
+- GitHub/GitLab integrations are disconnected (reconnect for automatic deploys), all VPN keys are
+  released (`zcli vpn up` again), and the daily spending limit is cleared.
+- Log forwarding to another project's ELK or metrics to the old organization's Prometheus may stop
+  working. `ZEROPS_ClientId` inside running containers updates on the next restart.

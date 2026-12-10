@@ -12,7 +12,8 @@ service), two phases (build, runtime), and strict isolation between sibling serv
 - [Project variables are inherited](#project-variables-are-inherited)
 - [The self-shadow trap](#the-self-shadow-trap)
 - [Build and runtime](#build-and-runtime)
-- [Secrets](#secrets)
+- [Custom and secret variables](#custom-and-secret-variables)
+- [Changing several variables at once](#changing-several-variables-at-once)
 - [Naming rules](#naming-rules)
 - [When changes take effect](#when-changes-take-effect)
 - [Rotating a credential](#rotating-a-credential)
@@ -23,18 +24,18 @@ service), two phases (build, runtime), and strict isolation between sibling serv
 
 | Scope | Defined in | Visible to | Change without redeploy |
 |---|---|---|---|
-| Project | import YAML `project.envVariables`, GUI | every service, build **and** runtime | Yes (restart to apply) |
-| Service secret | import YAML `envSecrets` / `dotEnvSecrets`, GUI | one service | Yes (restart to apply) |
+| Project (plain or sensitive) | import YAML `project.vault`, GUI, API | every **runtime** service, build **and** runtime; not managed services | Yes (restart to apply) |
+| Service custom / secret (plain / sensitive) | import YAML `vault` / `dotEnvVariables` / `dotEnvSecrets`, GUI, API | one service | Yes (restart to apply) |
 | Service build | `zerops.yaml` `build.envVariables` | build container only | No — redeploy |
 | Service runtime | `zerops.yaml` `run.envVariables` | runtime container only | No — redeploy |
-| System-generated | platform | own service; referenceable from siblings | partly (some read-only) |
+| System-generated | platform | own service; referenceable from siblings | partly (some read-only, some sensitive) |
 
 ## Precedence
 
-Highest wins: **system/platform → `run.envVariables` → service secret → project**.
+Highest wins: **system/platform → `run.envVariables` → service custom/secret → project**.
 
-A key declared in `run.envVariables` **owns** that key. Setting a secret with the same name is
-rejected with `userDataDuplicateKey` — the two never coexist. To change the value, edit
+A key declared in `run.envVariables` **owns** that key. Setting a custom or secret variable with the
+same name is rejected with `userDataDuplicateKey` — the two never coexist. To change the value, edit
 `zerops.yaml` and redeploy.
 
 Service-level beats project-level. Build and runtime are separate stores; the same key can hold
@@ -43,7 +44,8 @@ different values in each.
 ## Cross-service references
 
 Under the default `envIsolation: service`, a service sees **only** its own variables plus project
-variables. Even a managed database's connection variables require an explicit reference:
+variables (runtime services only). Even a managed database's connection variables require an
+explicit reference:
 
 ```yaml
 run:
@@ -100,7 +102,12 @@ Keep the default; when one tooling or admin service needs broad read access, gra
 
 ## Project variables are inherited
 
-Project variables are injected as OS environment variables into every container, build and runtime.
+Project variables are injected as OS environment variables into every **runtime** service's
+containers, build and runtime.
+
+**Managed services do not receive project variables** — PostgreSQL, MariaDB, MySQL, ClickHouse,
+Valkey, Kafka, NATS, Elasticsearch, Meilisearch, Typesense, Qdrant, Object Storage, SeaweedFS. Their
+own variables, `${hostname_varname}` references and `envIsolation` work as usual.
 
 - From application code: read them directly (`process.env.API_URL`).
 - From shell commands (`buildCommands`, `initCommands`, `start`): `$API_URL` works.
@@ -124,7 +131,7 @@ platform-generated `zeropsSubdomainHost`:
 
 ```yaml
 project:
-  envVariables:
+  vault:
     API_URL: https://apistage-${zeropsSubdomainHost}-3000.prg1.zerops.app
     FRONTEND_URL: https://appstage-${zeropsSubdomainHost}.prg1.zerops.app
 ```
@@ -172,21 +179,72 @@ run:
 Note the `RUNTIME_` prefix is only for lifting a service's *own* runtime variable into its build
 context. It is never used for project variables.
 
-## Secrets
+## Custom and secret variables
 
-- Defined via import YAML `envSecrets` / `dotEnvSecrets`, or the GUI (individually or with the bulk
-  `.env`-format editor).
-- Masked in the GUI. Through the API a read-only token gets `REDACTED`; verified live (2026-10),
-  a full-access personal token still gets plaintext from the service env list endpoints
-  (`zops env list` / `env show`). The API also has dedicated decrypted reads that require
-  **sudo mode** (`GET /user-data/{id}/reveal`, `/project-env/{id}/reveal`,
-  `GET /project/{id}/project-env/env-file`), and Zerops' own `zbox` CLI enters sudo before reading
-  a sensitive value — so if a list read starts returning `REDACTED`, this is the way back.
-  Inside the container the value is plaintext — the app needs it.
+Every user-defined variable stored in Zerops rather than in `zerops.yaml` — service or project —
+is **plain** ("custom") or **sensitive** ("secret"). Sensitive values are encrypted at rest with a
+per-project key and masked in the GUI and API; inside the container they are plain text, so the app
+reads them like any other variable.
+
+- Set via import YAML (`vault`, `dotEnvVariables`, `dotEnvSecrets`), the GUI (**Custom variables** /
+  **Secret variables** sections, each with a bulk `.env` editor), or the API.
+- **`sensitive` defaults to `false` in every API request** — omit it and the value is stored plain.
+- A sensitive system-generated variable (e.g. a generated database password) cannot be made plain.
 - Editable without a redeploy; the service must be **restarted** to pick up the new value.
 - Generate them at import time with the [YAML preprocessor](import-yaml.md#yaml-preprocessor)
   rather than committing them.
 - `zsc setSecretEnv <key> <value>` updates one from inside a container (`-` reads stdin).
+
+```yaml
+#yamlPreprocessor=on
+project:
+  vault:
+    LOG_LEVEL: info                  # plain
+services:
+  - hostname: app
+    vault:
+      SECRET_KEY:                    # sensitive: block form, never inline { ... }
+        value: <@generateRandomString(<32>)>
+        sensitive: true
+      LOG_FORMAT: json               # plain
+    dotEnvSecrets: |                 # service level only, every entry sensitive
+      APP_KEY=<@generateRandomString(<32>)>
+      DB_PASSWORD=secure123
+    dotEnvVariables: |               # service level only, every entry plain
+      MAIL_HOST=smtp.example.com
+```
+
+- A `vault` entry is `KEY: value` (plain) or an object with **only** `value` and `sensitive`. Any
+  other key fails the import, so a typo like `sensitve` never silently stores a secret as plain.
+- Write sensitive entries in block form: preprocessor output can contain commas and brackets that
+  break inline YAML.
+- `envVariables` / `envSecrets` are **deprecated** at both levels but still accepted. Export always
+  writes `vault`.
+
+API request bodies: single-variable create/update (service and project) take `sensitive`; responses
+carry `sensitive`, `editable` and `internal`. Service create and trigger-pipeline take `envVarsFile`
+(plain) and `envSecretsFile` (sensitive) as `.env` text — `userDataEnvFile` is deprecated. Project
+create takes `envVariables` (plain) and `envSecrets` (sensitive), each an array of `{key, content}`.
+
+### Reading sensitive values
+
+Per the docs, list and detail endpoints return **`REDACTED`** for a sensitive value unless the
+request is in **sudo mode** and the role is not read-only. The read-only role never gets the value.
+
+- GUI: sudo mode means re-authorizing; the GUI asks when revealing a value or loading secrets into
+  the bulk editor.
+- API token: in sudo mode only if created with `sudo: true`, and creating such a token itself
+  requires sudo mode. **A token without sudo always gets `REDACTED`.**
+- Reveal one value: `GetUserDataSensitiveValue` (`GET /user-data/{id}/reveal`) or
+  `GetProjectEnvSensitiveValue` (`GET /project-env/{id}/reveal`), both sudo-only.
+  `GetProjectEnvFile` (`GET /project/{id}/project-env/env-file`) takes a `reveal` parameter.
+- Export (`ExportProject`, `ExportServiceStack`) writes sensitive entries as `value: REDACTED`
+  unless called with `reveal=true` (sudo). **Do not re-import such an export** — the literal string
+  `REDACTED` is stored as the value. Export with `reveal=true` or fill the values in first.
+
+A live check in 2026-10 still got plaintext from the service list endpoints (`zops env list` /
+`env show`) with a full-access personal token; the docs now say otherwise, so handle `REDACTED` and
+fall back to a sudo read. Zerops' own `zbox` CLI enters sudo before reading a sensitive value.
 
 **Security note — the container environment holds platform private keys.** Verified live, the
 build **and** runtime environment include `ZEROPS_VpnPrivateKey` (the WireGuard key), plus
@@ -201,20 +259,37 @@ Consequences for how you write pipelines:
 - Read only the specific variables your app needs; do not forward the whole environment to child
   processes or subrequests.
 
-```yaml
-services:
-  - hostname: app
-    envSecrets:
-      SECRET_KEY: <@generateRandomString(<32>)>
-    dotEnvSecrets: |
-      APP_KEY=<@generateRandomString(<32>)>
-      DB_PASSWORD=secure123
+## Changing several variables at once
+
+**Adding, editing or removing more than one variable: send one `.env` file, not one request per
+variable.** Each single-variable API call starts its own process; the env file endpoints apply the
+whole set in one request and one process. In the GUI, use the section's bulk editor.
+
+| Scope | Read the file | Write the file |
+|---|---|---|
+| Service | `GetUserDataEnvFileForEdit` | `UpdateUserDataEnvFile` |
+| Project | `GetProjectEnvFileForEdit` | `UpdateProjectEnvFile` |
+
+The `sensitive` flag picks one group — sensitive or plain — and a `PUT` makes that group match the
+file **exactly**:
+
+- keys in the file are created or updated;
+- **keys of the group missing from the file are deleted**;
+- a key that already exists in the other group fails the request.
+
+```json
+{ "envFile": "APP_KEY=abc123\nDB_PASSWORD=secure123", "sensitive": true }
 ```
+
+`GET` the group's current file (sudo mode for the sensitive group), edit it, `PUT` the whole file
+back with the same `sensitive` value, wait for the single process, then restart the affected
+services once. **Never `PUT` only the changed keys** — everything else in the group is deleted.
 
 ## Reading variables back
 
 The endpoint behind `zops env list` / the API's `ListServiceStackUserData` covers **only variables
-stored on the service** — `envSecrets` and anything set in the GUI. Two verified surprises:
+stored on the service** — custom and secret variables from import `vault` / `dotEnv*`, the GUI or
+the API. Two verified surprises:
 
 - **Before the first deploy it answers `400 serviceStackNotFound`**, even though the service plainly
   exists and the import just wrote secrets into it. The error names the wrong cause: the stack is
@@ -231,6 +306,9 @@ you what is *set on the service*.
 
 - **Key**: must match `[a-zA-Z_]+[a-zA-Z0-9_]*`. Case-sensitive, but must be unique within a scope
   regardless of case.
+- **Reserved**: system keys and the `ZEROPS_` prefix are matched case-insensitively — `PATH`, `path`
+  and `zerops_foo` all fail with `userDataUseOfSystemKey`. `config` is reserved for project and
+  service variables; `port` is not reserved on runtime services.
 - **Value**: ASCII only, no EOL characters. (Multi-line PEM values are handled by the preprocessor
   with `|` block scalars.)
 
@@ -238,7 +316,7 @@ you what is *set on the service*.
 
 | Changed | Needed |
 |---|---|
-| Secret or project variable | Service **restart** (not reload) |
+| Custom, secret or project variable | Service **restart** (not reload) |
 | `run.envVariables` in `zerops.yaml` | Full **redeploy** — baked into the app version |
 
 An env-store change reaches the container in ~5–10 s, but a **running process keeps its boot-time
@@ -259,12 +337,30 @@ places that do not synchronise. Sequence for a live rotation:
 
 **Application secret (API key, signing key)**
 
-1. Add the new value under a **new key** (`API_KEY_NEXT`) in `envSecrets`.
+1. Add the new value under a **new key** (`API_KEY_NEXT`) as a secret variable.
 2. Deploy code that accepts either key.
 3. Move the new value onto `API_KEY`, restart, verify.
 4. Remove `API_KEY_NEXT`.
 
-**Database password**
+**Managed service secrets — Rotate secrets**
+
+PostgreSQL, MariaDB, Valkey, ClickHouse, Elasticsearch, Meilisearch, Qdrant, Typesense, Kafka and
+NATS have **Rotate secrets** (service detail → **Access details**), meant for emergencies such as a
+leaked password. It regenerates **all** secrets Zerops generated for the service together, applies
+them in the service, then updates its variables; references such as `connectionString` follow.
+Users, roles and keys you created yourself are not rotated, unless the service's page says otherwise. Object storage has its own secret-key
+rotation.
+
+- Before: the service is running and healthy, no other operation (backup, restore, scaling,
+  maintenance) is in progress, and a short outage is acceptable — new logins fail until the
+  variables hold the new values, and some services close open connections.
+- After: the old values stop working, but consumers keep them in their running processes —
+  **restart them yourself**; Zerops does not.
+- On failure the message says whether the variables were left unchanged or the secrets rotated with
+  part of the service inconsistent. Either way, run it again; if it keeps failing, restart the
+  service and run it again.
+
+**Database password, manually** (a user you created, or no Rotate secrets)
 
 1. Ensure `minContainers: 2` or accept the outage.
 2. `ALTER USER db WITH PASSWORD '<new>'` in the database.
