@@ -23,8 +23,10 @@
 Per project:
 
 - **Private VXLAN network** — all services, isolated from every other project.
-- **L7 HTTP balancer** — nginx-based, 2 HA containers, auto-scaling. Domain routing, SSL
-  termination (Let's Encrypt, auto-renewed), round-robin with health checks, connection pooling.
+- **L7 HTTP balancer** — nginx-based, auto-scaling. Domain routing, SSL termination (Let's
+  Encrypt, auto-renewed), round-robin with health checks, connection pooling. With the Serious core
+  it runs as 2 HA containers; with the Lightweight core it runs inside the single core container, so
+  the project is unreachable while that container's server is under maintenance.
 - **L3 core balancer** — IP addresses and direct TCP/UDP port access, integrated firewall.
 
 Services are not publicly reachable until you configure access. Internal communication works
@@ -137,8 +139,9 @@ Limitations: shared HTTPS balancer across all Zerops projects (scalability bottl
 5. Configure DNS at your registrar.
 
 Traffic path: public IP → project's dedicated HTTPS balancer → SSL termination → plain HTTP to your
-container. The balancer runs 2 containers, scales vertically, and cannot be modified directly
-(only through the advanced L7 configuration).
+container. The balancer runs 2 containers with the Serious core (inside the single core container
+with the Lightweight core), scales vertically, and cannot be modified directly (only through the
+advanced L7 configuration).
 
 Upload limit on a custom domain is 512 MB by default, configurable up to 2048 MB.
 
@@ -197,10 +200,10 @@ Available for **runtime services and PostgreSQL** only.
 - TCP and UDP.
 - Each public port maps to any internal port; several public ports may share one internal port.
 - IPv4 and IPv6 configured independently.
-- Configure under *Subdomain & domain & IP access* (runtimes) or *Direct access through IP address*
-  (PostgreSQL), then **Publish IP access changes**. Headlessly this is
-  `zops route port create|update|delete`, which publishes for you; a change made elsewhere needs
-  `zops route port sync` before it serves.
+- Configure under *Subdomain & domain & IP access* (runtimes) or *Public Access through IP
+  Addresses* (PostgreSQL); upstream docs (2026-12) say a GUI change takes effect on save, with no
+  separate publish step. Headlessly this is `zops route port create|update|delete`, which syncs for
+  you; a change made through the raw API is staged until `zops route port sync`.
 
 PostgreSQL public access always routes through pgBouncer on `6432` over TLS. The replica port
 `5433` is never exposed publicly.
@@ -241,8 +244,9 @@ the app stalls on every send. Budget for that when you see mysterious multi-seco
 | Gmail | `smtp.gmail.com` | 587 (app password) |
 | Office 365 | `smtp.office365.com` | 587 |
 
-Non-secret SMTP settings go in `run.envVariables` (`zerops.yaml`); the password goes in
-`envSecrets` (import YAML). Different files — a bare top-level `envVariables:` block is invalid.
+Non-secret SMTP settings go in `run.envVariables` (`zerops.yaml`); the password is a sensitive
+`vault` entry (import YAML, service level). Different files — a bare top-level `envVariables:` block
+is invalid.
 
 ## L7 balancer
 
@@ -374,7 +378,7 @@ filesystem.
 
 ```sh
 zcli vpn up <project-id>
-ssh app                          # random container in HA
+ssh app                          # random container if the service has several
 ssh node-id-1.runtime.app.zerops # a specific container
 ```
 
@@ -383,14 +387,15 @@ Container hostnames follow `node-id-<n>.runtime.<service>.zerops` or
 recycled, so you may see `node-id-5` and `node-id-12` side by side, and they change as the service
 scales. Never connect by IP; container IPs are dynamic.
 
-In HA, plain `ssh <service>` lands on a **random** container. To inspect the one that is
-misbehaving, use its container hostname.
+With several containers, plain `ssh <service>` lands on a **random** container. To inspect the one
+that is misbehaving, use its container hostname.
 
 ### Persistence
 
-**Changes made over SSH are not persistent** — in HA they affect only that one container, and any
-container replacement (deploy, scale, failover) restores the deployed version. Once a setup step
-works, move it into `run.prepareCommands` (system packages) or `run.initCommands` (per-start work).
+**Changes made over SSH are not persistent** — with several containers they affect only that one,
+and any container replacement (deploy, scale, failover) restores the deployed version. Once a setup
+step works, move it into `run.prepareCommands` (system packages) or `run.initCommands` (per-start
+work).
 
 ### `sshIsolation`
 
@@ -431,7 +436,7 @@ the platform. Switching paths needs no reprovisioning.
 | Toolchain | local | hosted workspace | workspace or service container |
 | Network entry | WireGuard VPN | browser into the project | VPN, then SSH |
 | Hosted workspace | not needed | required | optional |
-| Git auth | your local credentials | `gh auth login`, or a token in the workspace's `envSecrets` | SSH agent forwarding |
+| Git auth | your local credentials | `gh auth login`, or a token in a workspace secret variable | SSH agent forwarding |
 | Best for | keeping your existing setup | zero local setup, disposable envs | native UX, lighter laptop |
 
 **Local + VPN** — `zcli vpn up <project-id>`, then point your normal dev loop at `db:5432`,

@@ -78,8 +78,8 @@ Container count for managed services is fixed by the **type variant**, set at cr
 
 | Variant | Containers | Use |
 |---|---|---|
-| `:single` | 1 | Development, non-critical |
-| `:ha` | 3, on separate physical machines | Production, automatic failover |
+| `:single` | 1 | Development, non-critical. Unavailable for a few minutes during platform maintenance of its server |
+| `:ha` | 3, on separate physical machines when capacity allows | Production, automatic failover. Stays available during maintenance, with a short failover |
 
 Switching is a data migration, not an edit — see
 [`operations.md`](operations.md#moving-a-managed-database-to-ha).
@@ -162,7 +162,14 @@ auto-injected. Examples below assume the service hostname `db` / `storage`.
 - Zerops uses the `postgresql://` scheme. If your library demands `postgres://`, create your own
   variable.
 - A system user `zps` exists for maintenance — do not delete it or change its privileges.
-- Changing the password in the database does **not** update the env var. Update both.
+- Changing the password in the database does **not** update the env var. Update both — or use
+  **Access details → Rotate secrets**, which rotates the passwords of the roles named in `user` and
+  `superUser` (and the internal `zps` role) and updates the variables. Roles you created keep
+  their passwords. Open connections stay open (in HA one through `6432` can be closed); new logins
+  fail until the variables hold the new values, and on `6432` in HA the old password keeps working
+  a moment longer. `user` and `superUser` must name **two different existing roles**, otherwise the
+  rotation fails or leaves `password` broken. See
+  [`env-variables.md`](env-variables.md#rotating-a-credential).
 - **`max_connections` follows RAM and cannot be overridden**: 50 per GiB (20–500) for OLTP and
   WriteHeavy profiles, 25 per GiB (10–200) for OLAP, counted in memory steps (7 GB RAM still gets
   the 4 GiB limit of 200). 3 are reserved for superusers and Zerops uses up to 4 more. pgBouncer
@@ -197,6 +204,21 @@ auto-injected. Examples below assume the service hostname `db` / `storage`.
 
 Username is always `default`. **Auth is mandatory** — a bare `redis://<hostname>:6379` fails with
 `NOAUTH Authentication required`. There is no `user` variable. Replica reads lag slightly.
+
+- **Always write the variant.** A bare `valkey@7.2` without `mode` creates the **HA** variant (3
+  containers). Versions are `7.2`, `8.1` and `9.0`, in both variants, written exactly —
+  `valkey@8` fails with `serviceStackTypeNotFound`.
+- **HA failover** costs ~10–15 s of write unavailability, and replication is asynchronous, so it can
+  lose the latest writes the old primary already acknowledged.
+- **Idle connections are closed after 5 minutes.** `:single`: no command for 5 minutes
+  (`timeout 300`); pub/sub subscribers and blocking reads (`BLPOP`, `XREAD BLOCK`) are exempt.
+  `:ha`: HAProxy closes any connection with no data in either direction for 5 minutes, subscribers
+  and blocking reads included; HA services created before that limit use 60 s until their next
+  restart. Send an application-level `PING` well under the limit — TCP keep-alive does not count.
+- **Rotate secrets** (Access details) changes only the `default` user's `password`; connection
+  strings follow. It needs a moment of extra RAM — make sure the service's maximum RAM is above
+  current usage, or it can freeze for seconds (in HA, possibly fail over). Services created before
+  June 2026 have no password and cannot be rotated.
 
 ### KeyDB (legacy)
 
@@ -248,8 +270,9 @@ run:
 ```
 
 - **Every container of every connected service is scheduled onto the volume's machine.** That ties
-  the runtime services themselves to one host: a hardware failure takes them all down together, and
-  horizontal scaling is capped by that host's free capacity. On failure or maintenance Zerops moves
+  the runtime services themselves to one host: a hardware failure or platform maintenance of it takes
+  them all down together for a few minutes, even a service with several containers, and horizontal
+  scaling is capped by that host's free capacity. On failure or maintenance Zerops moves
   the volume (stop, move, start) and **recovery of the data is not guaranteed** — keep backups on.
 - Real local kernel mount, no FUSE: `flock`/`fcntl` locks, mmap (SQLite WAL), inotify and atomic
   rename work across containers and services. Still single-writer for SQLite — write from one
@@ -299,7 +322,8 @@ run:
 - **Data capped at 60 GB** regardless of the disk setting. HTTP API uploads cap at 64 MB per file
   (mounts have no such limit). `df` inside a mount lies; read usage in the GUI.
 - Not mounted during build or runtime prepare.
-- In `:ha`, replacing the master container makes the cluster unavailable for ~30 s.
+- In `:ha`, replacing the master container makes the cluster unavailable for ~30 s. `:single` is
+  unavailable during platform maintenance of its server.
 
 **Shared Storage is gone.** Every Shared Storage service was converted in place into SeaweedFS
 (same hostname and data). `shared-storage:single` / `:ha` in an import still works and creates
@@ -316,7 +340,7 @@ real locking, move the data to Local Storage instead.
 | Meilisearch | `masterKey` (admin), `defaultSearchKey` (frontend-safe), `defaultAdminKey` (backend) |
 | Typesense | `apiKey` — immutable once generated; data at `/var/lib/typesense` |
 | Qdrant | `apiKey` (full), `readOnlyApiKey` (search only) |
-| Elasticsearch | `PLUGINS` (comma-separated) and `HEAP_PERCENT` (default 50) — set in `envSecrets` |
+| Elasticsearch | `PLUGINS` (comma-separated) and `HEAP_PERCENT` (default 50) — set in the service's `vault` |
 
 ### Administering a database
 
@@ -420,7 +444,7 @@ Regenerate with `scripts/sync-docs.sh` at the repository root. Everything betwee
 machine-written.
 
 <!-- BEGIN GENERATED: versions -->
-<!-- Generated by scripts/sync-docs.sh from zeropsio/docs@5c0d590fd44f on 2026-11-16. Do not edit by hand. -->
+<!-- Generated by scripts/sync-docs.sh from zeropsio/docs@4a90f5b19754 on 2026-12-10. Do not edit by hand. -->
 
 ### `base:` for `zerops.yaml`
 
@@ -430,8 +454,8 @@ Values for `build.base` and `run.base`.
 
 | Service type | Versions (newest first, aliases share a row) |
 |---|---|
-| Bun | `bun@1.3.9` / `bun@1.3` / `bun@latest`<br>`bun@1.2.2` / `bun@1.2`<br>`bun@nightly`<br>`bun@canary`<br>`bun@1.1.34` / `bun@1.1 (Ubuntu only)` |
-| Deno | `deno@2.0.0` / `deno@2` / `deno@latest`<br>`deno@1.45.5` / `deno@1` |
+| Bun | `bun@1.3` / `bun@latest`<br>`bun@1.2`<br>`bun@nightly`<br>`bun@canary`<br>`bun@1.1 (Ubuntu only)` |
+| Deno | `deno@2.0` / `deno@2` / `deno@latest`<br>`deno@1.45` / `deno@1` |
 | .NET | `dotnet@10` / `dotnet@latest`<br>`dotnet@9`<br>`dotnet@8`<br>`dotnet@7`<br>`dotnet@6` |
 | Elixir | `elixir@1.16` / `elixir@1` / `elixir@latest` |
 | Gleam | `gleam@1.5` / `gleam@1` / `gleam@latest` |
@@ -463,11 +487,11 @@ Managed services take a `:single` / `:ha` deployment variant where listed. The l
 
 | Service type | Versions (newest first, aliases share a row) |
 |---|---|
-| Bun | `bun@1.3.9` / `bun@1.3` / `bun@latest`<br>`bun@1.2.2` / `bun@1.2`<br>`bun@nightly`<br>`bun@canary`<br>`bun@1.1.34` / `bun@1.1 (Ubuntu only)` |
-| Deno | `deno@2.0.0` / `deno@2` / `deno@latest`<br>`deno@1.45.5` / `deno@1` |
+| Bun | `bun@1.3` / `bun@latest`<br>`bun@1.2`<br>`bun@nightly`<br>`bun@canary`<br>`bun@1.1 (Ubuntu only)` |
+| Deno | `deno@2.0` / `deno@2` / `deno@latest`<br>`deno@1.45` / `deno@1` |
 | .NET | `dotnet@10`<br>`dotnet@9`<br>`dotnet@8`<br>`dotnet@7`<br>`dotnet@6` |
-| Elixir | `elixir@1` / `elixir@1.16` / `elixir@1.16.2` |
-| Gleam | `gleam@1` / `gleam@1.5` / `gleam@1.5.1` |
+| Elixir | `elixir@1.16` / `elixir@1` |
+| Gleam | `gleam@1.5` / `gleam@1` |
 | Go | `go@1.22` / `go@1` / `golang@1` / `golang@1.22` |
 | Java | `java@21`<br>`java` / `java@17` / `java@latest` |
 | Node.js | `nodejs@24`<br>`nodejs@22`<br>`nodejs@20`<br>`nodejs@18` |
@@ -485,7 +509,7 @@ Managed services take a `:single` / `:ha` deployment variant where listed. The l
 | static | `static` / `static@1.0` / `static@latest` |
 | Alpine | `alpine@3.23`<br>`alpine@3.22`<br>`alpine@3.21`<br>`alpine@3.20`<br>`alpine@3.19`<br>`alpine@3.18`<br>`alpine@3.17` |
 | Ubuntu | `ubuntu@26.04`<br>`ubuntu@24.04`<br>`ubuntu@22.04` |
-| Docker | `docker@26.1.5` |
+| Docker | `docker@26.1` |
 | Swarm | `swarm@1`<br>`swarm-vm@1` |
 | Box Workspace | `zbox@1` / `zbox@latest` |
 

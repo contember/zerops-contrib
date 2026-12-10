@@ -42,7 +42,7 @@ project:
   description: "Example"
   corePackage: LIGHT          # LIGHT (default) | SERIOUS
   tags: [dev, test]
-  envVariables:               # inherited by every service, build and runtime
+  vault:                      # inherited by every runtime service, build and runtime
     LOG_LEVEL: info
     API_URL: https://apistage-${zeropsSubdomainHost}-3000.prg1.zerops.app
   envIsolation: service       # service (default) | none (legacy)
@@ -54,14 +54,35 @@ project:
 | `description` | string | |
 | `corePackage` | enum | `LIGHT` (single-container core) or `SERIOUS` (HA multi-container core). **Upgradeable but not downgradeable**; the upgrade is partially destructive — logs and statistics are lost, ~35 s network outage, $10 fee. |
 | `tags` | list of strings | Filtering only. |
-| `envVariables` | map | Project-scope variables, automatically available in every service. Do not reference them with `${...}` from a service — just read them. Marked deprecated in the live schema in favour of `vault`. |
-| `envSecrets` | map | Sensitive project variables. Deprecated in favour of `vault`. |
-| `vault` | map | The live schema's replacement for both maps above: `KEY: value`, or `KEY: {value: …, sensitive: true}`. Not yet in the upstream reference — `envVariables`/`envSecrets` still work. |
+| `vault` | map | Project variables, plain or sensitive — see [`vault` entries](#vault-entries). Automatically available in every **runtime** service, build and runtime; managed services do not receive them. Do not reference them with `${...}` from a service — just read them. |
+| `envVariables` | map | Deprecated, use `vault`. Plain project variables. |
+| `envSecrets` | map | Deprecated, use `vault`. Sensitive project variables. |
 | `sharedIpv4` | bool | Whether the project domain gets an A record to the shared IPv4 (AAAA always). Ignored once the project has a dedicated IPv4. |
 | `envIsolation` | enum | `service` (default, siblings isolated) or `none` (legacy, all vars auto-injected). |
 
 `zeropsSubdomainHost` is a platform-generated project variable available from project creation —
-useful for composing cross-service URLs in `project.envVariables`.
+useful for composing cross-service URLs in `project.vault`.
+
+### `vault` entries
+
+`vault` holds variables at both project and service level. Each entry is either:
+
+- **plain** — `KEY: value`; unquoted numbers and booleans are accepted;
+- **object** — `value` plus `sensitive: true`; sensitive values are encrypted at rest.
+
+```yaml
+vault:
+  LOG_LEVEL: info
+  PORT_OFFSET: 10
+  APP_KEY:
+    value: <@generateRandomString(<32>)>
+    sensitive: true
+```
+
+The object accepts only `value` and `sensitive`; any other key (e.g. a `sensitve` typo) is
+rejected, so a secret cannot slip in as a plain variable. Write sensitive entries in **block form**
+as above, never inline `{ value: …, sensitive: true }` — preprocessor functions contain commas and
+brackets that break inline YAML.
 
 ## `services`
 
@@ -73,11 +94,15 @@ services:
     enableSubdomainAccess: true
     startWithoutCode: false
     override: false
-    envSecrets:
-      SECRET_KEY: <@generateRandomString(<32>)>
+    vault:
+      SECRET_KEY:
+        value: <@generateRandomString(<32>)>
+        sensitive: true
+      LOG_FORMAT: json
     dotEnvSecrets: |
       APP_KEY=<@generateRandomString(<32>)>
-      DB_PASSWORD=secure123
+    dotEnvVariables: |
+      MAIL_HOST=smtp.example.com
     envIsolation: service
     buildFromGit: https://github.com/myorg/myapp
 ```
@@ -88,11 +113,11 @@ services:
 | `type` | enum, required | Service type + version. See `service-catalog.md`. **Write the OS for runtimes**: `alpine/nodejs@22`, `ubuntu/python@3.12`. The live schema enum lists runtimes *only* in that form; a bare `nodejs@22` is legacy, still accepted, and resolves to **Ubuntu** in import (Alpine as a `zerops.yaml` `base:`). Box Workspace appears as `ubuntu/zbox@1`. |
 | `profile` | string | Scaling/tuning preset — PostgreSQL and Valkey only. See `service-catalog.md`. |
 | `profileOverrides` | map | Individual engine params. PostgreSQL requires `profile: custom` for these; Valkey accepts them alongside any profile. |
-| `mode` | enum | `NON_HA` / `HA`. **Deprecated only where a `:single`/`:ha` type variant exists** (PostgreSQL, MariaDB, ClickHouse, Valkey, SeaweedFS) — there, write the variant. For Elasticsearch, Typesense, Kafka and other services with no variant, `mode: HA` is still the documented and only way to get HA. |
-| `envSecrets` | map | Secret variables — masked in the GUI, editable later, no redeploy needed (restart required). Non-secret runtime variables belong in `zerops.yaml` `run.envVariables`. The live schema marks it deprecated in favour of `vault`; it still works. |
-| `dotEnvSecrets` | string (multiline) | Same, in `.env` format. |
-| `envVariables` / `dotEnvVariables` | map / string | Non-sensitive service variables, editable in the GUI. In the live schema (`envVariables` already marked deprecated for `vault`); not in the upstream reference. |
-| `vault` | map | Live-schema replacement for the above: `KEY: value` or `KEY: {value: …, sensitive: true}`. Not yet in the upstream reference. |
+| `mode` | enum | `NON_HA` / `HA`. Deprecated: choose the mode with the type variant (`postgresql:ha@17` / `postgresql:single@17`). A variant-capable type without a mode (`postgresql@17`) creates the **HA** variant. Runtimes have no mode — availability depends on `minContainers`. For Elasticsearch, Typesense, Kafka and other services with no variant, `mode: HA` is still the only way to get HA. |
+| `vault` | map | Service variables, plain or sensitive — see [`vault` entries](#vault-entries). Editable later, no redeploy needed (restart required). Non-secret runtime variables usually belong in `zerops.yaml` `run.envVariables`. |
+| `dotEnvSecrets` | string (multiline) | Sensitive variables in `.env` format. |
+| `dotEnvVariables` | string (multiline) | Plain variables in `.env` format. |
+| `envVariables` / `envSecrets` | map | Deprecated, use `vault`. Plain / sensitive variables; still accepted. |
 | `sshIsolation` | string | SSH access rules, default `vpn`. See [`networking.md`](networking.md#sshisolation). |
 | `envIsolation` | enum | Per-service override of the project setting. May also be nested under `envVariables`/`envSecrets`, in which case the nested value wins. |
 | `buildFromGit` | URL | One-time build from a **public** GitHub/GitLab repo. A private repo fails at clone with no build log. **No trailing `.git`** — that fails the same way. |
@@ -136,7 +161,8 @@ Set min = max on any resource to pin it. See `operations.md` for thresholds, def
 ## Horizontal scaling
 
 `minContainers` / `maxContainers`, range 1–10. Runtimes and Linux containers only — managed
-services have a fixed container count baked into the `:single` / `:ha` type variant.
+services have a fixed container count baked into the `:single` / `:ha` type variant. With
+`minContainers: 2` or more, a runtime stays available during platform maintenance.
 
 ## Storage: no mounts in import
 
@@ -209,6 +235,12 @@ GUI → project or service card → three-dot menu → **Export project as yaml*
 **Export service as yaml**. Output is import-compatible; use it to clone environments or to
 capture drift back into version control.
 
+Variables are always exported under `vault`. Sensitive ones come out as `value: REDACTED`.
+**Importing such a file stores the literal string `REDACTED`** — replace the values first. To get
+the real values, call the project or service export API endpoint with `reveal=true`, which needs
+sudo mode (GUI re-authorization, or an API token created with `sudo: true`); the project env file
+endpoint takes the same `reveal` parameter.
+
 ## YAML preprocessor
 
 Enable with **`#yamlPreprocessor=on` as the literal first line**. Without it the functions below
@@ -221,12 +253,15 @@ project:
 services:
   - hostname: app
     type: nodejs@22
-    envSecrets:
-      SECRET_KEY: <@generateRandomString(<64>)>
+    vault:
+      SECRET_KEY:
+        value: <@generateRandomString(<64>)>
+        sensitive: true
 ```
 
 Processing is two-pass: pass 1 evaluates functions/modifiers into memory, pass 2 creates the
-project, services and variables. All functions return **strings**.
+project, services and variables. All functions return **strings**. Store generated secrets as
+sensitive `vault` entries in block form (see [`vault` entries](#vault-entries)).
 
 ### Syntax
 
@@ -278,16 +313,26 @@ Key functions store variants under `<name>Public`, `<name>PublicSsh`, `<name>Pri
 services:
   - hostname: app
     type: nodejs@22
-    envSecrets:
-      GENERATED_PUBLIC_KEY: |
-        <@generateED25519Key(<Key>)>
-      APP_PUBLIC_KEY: |
-        <@getVar(KeyPublic)>
-      APP_PUBLIC_KEY_SSH: <@getVar(KeyPublicSsh)>
-      APP_PRIVATE_KEY: |
-        <@getVar(KeyPrivate)>
-      APP_PRIVATE_KEY_SSH: |
-        <@getVar(KeyPrivateSsh)>
+    vault:
+      GENERATED_PUBLIC_KEY:
+        value: |
+          <@generateED25519Key(<Key>)>
+        sensitive: true
+      APP_PUBLIC_KEY:
+        value: |
+          <@getVar(KeyPublic)>
+        sensitive: true
+      APP_PUBLIC_KEY_SSH:
+        value: <@getVar(KeyPublicSsh)>
+        sensitive: true
+      APP_PRIVATE_KEY:
+        value: |
+          <@getVar(KeyPrivate)>
+        sensitive: true
+      APP_PRIVATE_KEY_SSH:
+        value: |
+          <@getVar(KeyPrivateSsh)>
+        sensitive: true
 ```
 
 The `|` block scalar is mandatory for PEM values; the SSH public key is single-line.

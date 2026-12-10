@@ -218,8 +218,8 @@ Deliberate limits, because the alternative is worse than drift:
   integration registers and then never fires; `zops repo status` reports
   `authorizationRequired: true`. Check with `zops repo list` before assuming a hook is live.
 - **Routing edits are staged, then synced.** Every `zops route` command syncs for you, but a change
-  made in the GUI or through `zops api` is not live until `zops route http sync` /
-  `zops route port sync`. `zops route … revert` throws staged changes away.
+  made through `zops api` is not live until `zops route http sync` / `zops route port sync` (the GUI
+  applies its changes on save). `zops route … revert` throws staged changes away.
 - **Static CDN and storage CDN are different features.** `zops cdn purge` invalidates a routed
   domain on the balancer; `zops cdn storage purge` invalidates objects in a bucket. Neither
   affects the other.

@@ -1,6 +1,6 @@
 # Zerops Box (`zbox@1`) — sandboxes for AI agents
 
-**Beta.** Behaviour, API and CLI still change and there is no SLA. When something here disagrees
+**Beta.** Behaviour, API and CLI still change. When something here disagrees
 with `zbox --help` or the workspace's OpenAPI document, trust those.
 
 Zerops Box runs isolated sandboxes — each a Firecracker microVM with its own kernel — for agents
@@ -12,7 +12,7 @@ that run untrusted code. Comparable to E2B, Daytona or Modal.
 Zerops project
 ├── your services
 └── Box Workspace service (type zbox@1) = one VM = one workspace
-    ├── orchestrator: HTTP API + web console on :8080, sandbox ingress on :8081
+    ├── orchestrator: HTTP API on :8080, sandbox ingress on :8081
     ├── bases (images) and templates (base + size + policy, optionally warm)
     └── sandboxes (microVMs)
 ```
@@ -21,6 +21,9 @@ Zerops project
   Everything *inside* — sandboxes, bases, templates, tokens, policy, domains, integrations,
   webhooks — goes through the workspace's own HTTP API, which the `zbox` CLI, the web console and `zbox mcp` all call.
   It is **not** part of the Zerops public API, so neither `zcli` nor `zops` reaches it.
+- **Web console** lives in the Zerops Box app at `https://box.zerops.io` (Zerops login, one
+  organization at a time), not on the workspace: it lists, creates, resizes, restarts and deletes
+  workspaces and opens each one's console at `/workspace/<service-id>`.
 - **Managed service, like a database.** No `zerops.yaml`, no build, no deploy, no backups, no web
   terminal in the GUI.
 - **Billing**: only the workspace VM's CPU/RAM/disk. Sandboxes, snapshots, templates cost nothing
@@ -32,8 +35,9 @@ Zerops project
 |---|---|
 | Sandboxes, exec, files, shell/SSH, ports, bases, templates, snapshots, export/import, scoped tokens, policy, domains, integrations, connectors, webhooks, events | **`zbox`** CLI (or its API) |
 | Code execution for an MCP client | `zbox mcp` (`claude mcp add zbox -- zbox mcp`) |
-| Create the workspace | `zbox setup`, or import YAML / GUI (then finish it by hand, below) |
-| Restart, reload, stop/start, resize, env vars, subdomain, custom domain route, orchestrator log | `zops` (or GUI; `zcli` only has stop/start) |
+| Create the workspace | `zbox setup` or the Zerops Box app's **New workspace**; or import YAML / GUI (then finish it by hand, below) |
+| Restart, reload, stop/start, resize | `zbox workspace` `restart` / `reload` / `stop` / `start` / `resize` (current workspace; stop and restart ask for confirmation), or `zops`, Zerops Box app, GUI (`zcli` only has stop/start) |
+| Env vars, subdomain, custom domain route, orchestrator log | `zops` (or GUI) |
 
 ## Install and authenticate `zbox`
 
@@ -44,7 +48,8 @@ zbox login                                         # browser consent; or: zbox l
 
 Ways to reach a workspace:
 
-- **Zerops login** (`zbox workspace authorize <service-id>`): the CLI mints a short-lived access via
+- **Zerops login** (`zbox workspace authorize <service-id>`; `zbox workspace list` shows the
+  workspaces of every organization of your account): the CLI mints a short-lived access via
   `POST /service-stack/{id}/ui-access` and Zerops adds the API key on the way. No key on disk. No
   50 MiB upload cap (a time limit still applies to long uploads). Always acts with the full key.
 - **API key or scoped token** (`ZBOX_WORKSPACE_URL` + `ZBOX_API_KEY`, set both or neither; or
@@ -57,7 +62,7 @@ Ways to reach a workspace:
 cannot enter it, so this needs a browser `zbox login`. The key is the service env
 `ZBOX_WORKSPACE_API_KEY`.
 
-**The API key is total authority**, and so is a Zerops login (GUI, logged-in CLI). Give backends, CI
+**The API key is total authority**, and so is a Zerops login (web console, logged-in CLI). Give backends, CI
 and sandboxes a **scoped token** instead:
 
 ```sh
@@ -70,7 +75,7 @@ zbox token list; zbox token revoke <token-id>             # revocation applies f
   export/import; implies `sandbox:read`), `sandbox:read`, `base`, `integration`, `webhook`,
   `workspace` (policy, domains, quarantine), `admin` (everything except tokens). Sent as
   `Authorization: Bearer zbt_...`; out of scope → `403 forbidden` with the granting scopes in `meta`.
-- Only the API key (or a Zerops login) manages tokens. A token cannot sign in to the console.
+- Only the API key (or a Zerops login) manages tokens. A token never opens the web console.
 - **A `sandbox` token can read any workspace env var** by selecting it as a sandbox secret. Cap that
   with the workspace policy's `secrets.allowedModes` / `secrets.allowedNames` (below).
 - **A `base` token equals the key**: base builds run on the workspace VM and a pull can send any env
@@ -78,9 +83,12 @@ zbox token list; zbox token revoke <token-id>             # revocation applies f
 
 ## Create a workspace
 
-`zbox setup` does everything: new project `zbox-<timestamp>` (or `--project-id`), service `zbox`,
-subdomain access on, default base pulled, 8081 subdomain added as a domain. Sizes: `--cpu --ram
---disk`, default 2 / 4 GB / 10 GB.
+`zbox setup` does everything: new project `zbox-<timestamp>` (or `--project-id`; `--organization
+<id-or-name>` for another organization), service `zbox`, subdomain access on, default base pulled,
+8081 subdomain added as a domain. Sizes: `--cpu --ram --disk`, default 2 **shared** cores / 4 GiB /
+10 GiB; `--cpu-mode dedicated` for dedicated cores. The Zerops Box app's **New workspace** does the
+same with **Subdomain access** and **Pull the default image** left on; store the result in the CLI
+with `zbox workspace authorize <service-id>`.
 
 Created via import YAML or GUI, the workspace starts **without a base and without a domain**:
 
@@ -99,6 +107,7 @@ zbox base add https://storage.cdn.zerops.app/4ga3k-boxstorage/zbox/zbox-base.tar
 zbox workspace domain add <hostname>-<prefix>-8081.<region>.zerops.app --form dash
 ```
 
+Or add both in the workspace's web console (base on **Images**, domain on **Settings**).
 Without a domain, sandbox ports have no public URL and `zbox open` has nothing to open. Project
 services still reach them with the bare host (see Networking).
 
@@ -113,22 +122,28 @@ services still reach them with the bare host (see Networking).
 - Before the shutdown all running sandboxes sync their disks at once, then park one by one. Those the
   30 s budget does not reach come back `PARKED` **without memory**: processes gone, written files
   kept. With several large sandboxes, park them yourself first. Only reload keeps them running.
-- **A workspace running since before the October 2026 Box release (enforced TTLs, export) needs one reload** (`zops service reload`, not a
+- **A workspace running since before the October 2026 Box release (enforced TTLs, export) needs one reload** (`zbox workspace reload` or `zops service reload`, not a
   restart) to install it; until then restart, stop and resize still drop sandbox memory. After that
   reload, re-add the bases (Images, below).
 - After a node move to another CPU a memory resume can fail → `FAILED`; `zbox wake` boots it from disk.
 - **Every resize stops and starts the VM**, CPU and RAM included. Vertical only, never autoscales.
   **Disk only grows.** Limits: 2–24 cores, 2–48 GB RAM, 10–1024 GB disk.
+  `zbox workspace resize --cpu 4 --ram 8 --disk 40` changes only the flags passed;
+  `--cpu-mode shared|dedicated` switches the CPU mode.
 - **No backups of the workspace.** Keep what matters with export (below).
 - Env var edits apply **without** restart (secrets, integration credentials, registry logins),
-  except `ZBOX_WORKSPACE_API_KEY`, which takes effect on the next reload. After rotation, logged-in
-  GUI/CLI accesses keep sending the old key for up to an hour → `Missing or invalid Workspace API key or token`;
-  rerun `zbox workspace authorize <id>`.
+  except `ZBOX_WORKSPACE_API_KEY`, which takes effect on the next reload (`zbox workspace reload`).
+  After rotation, the web console and a logged-in CLI keep sending the old key for up to an hour →
+  `Missing or invalid Workspace API key or token`; reload the console page and rerun
+  `zbox workspace authorize <id>`.
 - `ZBOX_WORKSPACE_VOLUME_KEY` unlocks the LUKS data disk. Not editable.
 - Orchestrator log: the service's runtime log, tag `zerops-zbox-orchestrator`. It never contains
   sandbox output — the main process logs to `/var/log/zbox-workload.log` inside the sandbox.
-- Other services reach the API at `http://<hostname>:8080` with the key or a token as bearer. The
-  console needs HTTPS: over the VPN it loads but sign-in silently fails.
+- Other services reach the API at `http://<hostname>:8080` with the key or a token as bearer.
+- **The web console takes a Zerops login with Full access to the workspace's project** — Read only
+  sees the workspace but cannot open its console or start, stop or resize it. It has no sign-in with
+  the key or a token, so a workspace stored via `zbox workspace use <url> --api-key` is CLI/API only.
+  `zbox workspace console` opens the current workspace's console and prints its URL.
 
 ## Capacity
 

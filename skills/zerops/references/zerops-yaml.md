@@ -218,7 +218,7 @@ cache layers (base + build). See `pipeline.md`.
 
 | Key | Type | Default | Notes |
 |---|---|---|---|
-| `temporaryShutdown` | bool | `false` | `false` = new containers start before old are removed (zero downtime). `true` = old stop first (downtime); use only when two versions cannot coexist. |
+| `temporaryShutdown` | bool | `false` | `false` = new containers start before old are removed (zero downtime). `true` = old stop first (downtime); use only when two versions cannot coexist. Covers deploys only, not platform maintenance. |
 | `readinessCheck` | object | — | Gates traffic to a new container during deploy. See below. |
 
 ## `run`
