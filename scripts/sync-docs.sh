@@ -121,6 +121,7 @@ UPSTREAM_SOURCES=(
   "apps/docs/content/swarm/how-to/use.mdx|references/service-catalog.md"
   "apps/docs/content/features/scaling.mdx|references/operations.md"
   "apps/docs/content/billing/overview.mdx|references/operations.md"
+  "apps/docs/content/help/maintenance.mdx|references/operations.md"
   "apps/docs/content/static/overview.mdx|references/zerops-yaml.md"
   "apps/docs/content/php/how-to/build-pipeline.mdx|references/zerops-yaml.md"
   "apps/docs/content/nodejs/how-to/build-pipeline.mdx|references/zerops-yaml.md"
