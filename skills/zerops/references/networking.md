@@ -201,8 +201,8 @@ Available for **runtime services and PostgreSQL** only.
 - Each public port maps to any internal port; several public ports may share one internal port.
 - IPv4 and IPv6 configured independently.
 - Configure under *Subdomain & domain & IP access* (runtimes) or *Public Access through IP
-  Addresses* (PostgreSQL); upstream docs (2026-12) say a GUI change takes effect on save, with no
-  separate publish step. Headlessly this is `zops route port create|update|delete`, which syncs for
+  Addresses* (PostgreSQL). Upstream's PostgreSQL page (2026-12) says a change takes effect on save,
+  with no publish step; for runtimes it does not say. Headlessly this is `zops route port create|update|delete`, which syncs for
   you; a change made through the raw API is staged until `zops route port sync`.
 
 PostgreSQL public access always routes through pgBouncer on `6432` over TLS. The replica port

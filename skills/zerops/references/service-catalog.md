@@ -97,7 +97,8 @@ exists, `mode:` remains the documented and only way to get HA.
 | Local storage | `local-storage:single@1` only — no HA mode yet |
 
 The generated version tables below come from the docs site's `data.json`, which still lists the
-variant-capable services in their bare form (`mariadb@10.6`, `clickhouse@25.3`).
+variant-capable services in their bare form (`mariadb@10.6`, `clickhouse@25.3`). A bare
+variant-capable type with no `mode` creates the **`:ha`** variant — always write `:single` / `:ha`.
 Write the variant anyway: `mariadb:single@10.6`, `clickhouse:single@25.3`.
 
 ### PostgreSQL `profile`

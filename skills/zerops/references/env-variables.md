@@ -348,7 +348,7 @@ PostgreSQL, MariaDB, Valkey, ClickHouse, Elasticsearch, Meilisearch, Qdrant, Typ
 NATS have **Rotate secrets** (service detail → **Access details**), meant for emergencies such as a
 leaked password. It regenerates **all** secrets Zerops generated for the service together, applies
 them in the service, then updates its variables; references such as `connectionString` follow.
-Users, roles and keys you created yourself are not rotated. Object storage has its own secret-key
+Users, roles and keys you created yourself are not rotated, unless the service's page says otherwise. Object storage has its own secret-key
 rotation.
 
 - Before: the service is running and healthy, no other operation (backup, restore, scaling,

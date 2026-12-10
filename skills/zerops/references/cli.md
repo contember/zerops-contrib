@@ -280,10 +280,10 @@ only* on a project through the GUI (the API can set `NO_ACCESS`).
 
 Project access is **Full access** or **Read only**. Read-only blocks more than writes: no SSH web
 terminal, no file browser, no backup or code download, no VPN key creation, and sensitive
-environment variables come back as `REDACTED`. Upstream docs (2026-12) say list, detail and
-export endpoints return `REDACTED` for sensitive values unless the request is in **sudo mode**: a
-browser login enters it by re-authorizing, an API token only if it was created with `sudo: true`
-(which itself needs sudo mode). A plain full-access personal access token still got plaintext from
+environment variables come back as `REDACTED`. Upstream docs (2026-12) say list and detail
+endpoints return `REDACTED` for sensitive values unless the request is in **sudo mode**, and export
+does unless called with `reveal=true` in sudo mode. A browser login enters sudo mode by
+re-authorizing; an API token has it only if created with `sudo: true` (which itself needs sudo mode). A plain full-access personal access token still got plaintext from
 the env list endpoints when verified live in 2026-10, so do not rely on either behaviour. The
 single-value reveals — `GET /user-data/{id}/reveal` (service) and `GET /project-env/{id}/reveal`
 (project) — require sudo mode.

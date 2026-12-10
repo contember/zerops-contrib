@@ -508,7 +508,7 @@ then restart the service. Traces appear in Kibana under *Applications → Traces
 
 ## Platform maintenance
 
-Zerops restarts or moves containers for server maintenance (mostly kernel security fixes) about
+Zerops restarts or moves containers for server maintenance (security updates are the most frequent reason) about
 once a month per region, at any time of day, **unannounced**. A container is down 3–10 minutes.
 
 - **Kept:** disk data, deployed version, env vars, hostname, IPs. **Lost:** memory, open
