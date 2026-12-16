@@ -250,7 +250,7 @@ describe("zops tunnel", () => {
       process.execPath,
       [
         join(import.meta.dir, "..", "index.ts"), "tunnel", "db:5432", "-P", PROJECT_ID, "--",
-        "sh", "-c", `trap "" INT; sleep 1.5; ${PROBE} "$1"`, "sh", "{port}",
+        "sh", "-c", `trap "" INT; echo trap-set >&2; sleep 1.5; ${PROBE} "$1"`, "sh", "{port}",
       ],
       { detached: true, stdio: ["ignore", "pipe", "pipe"], env: env() },
     );
@@ -259,7 +259,9 @@ describe("zops tunnel", () => {
     child.stdout!.on("data", (d) => (stdout += d));
     child.stderr!.on("data", (d) => (stderr += d));
     const exited = new Promise<number | null>((resolve) => child.once("exit", (code) => resolve(code)));
-    await until(() => stderr.includes("→"));
+    // The command's own marker, not zops's '→': the forwards print before the command starts,
+    // and a Ctrl-C that lands before the trap ends sh, as it would in a terminal.
+    await until(() => stderr.includes("trap-set"));
     process.kill(-child.pid!, "SIGINT");
     expect(await exited).toBe(0);
     expect(stdout.trim()).toBe("PONG db.zerops:5432");
