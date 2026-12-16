@@ -270,6 +270,7 @@ table("Static, containers and VMs", [
     ("Alpine", imp("alpine")), ("Ubuntu", imp("ubuntu")), ("Docker", imp("docker")),
     ("Swarm", imp("swarm")),
     ("Box Workspace", imp("zbox")),
+    ("ZCP workspace", imp("zcp")),
 ])
 
 table("Databases", [
@@ -284,7 +285,7 @@ table("Search engines", [
 ], header="Search engine")
 
 table("Message brokers", [
-    ("Kafka", imp("kafka")), ("NATS", imp("nats")), ("RabbitMQ", imp("rabbitmq")),
+    ("Kafka", imp("kafka")), ("NATS", imp("nats")),
 ], header="Broker")
 
 table("Storage", [
@@ -305,8 +306,8 @@ KNOWN = {
     "alpine", "ubuntu", "go", "php", "dotnet", "nodejs", "python", "ruby", "rust",
     "bun", "deno", "elixir", "gleam", "java", "nginx", "static", "docker",
     "mariadb", "postgresql", "valkey", "qdrant", "nats", "kafka",
-    "elasticsearch", "meilisearch", "typesense", "rabbitmq", "clickhouse",
-    "seaweedfs", "localstorage", "objectstorage", "swarm", "zbox",
+    "elasticsearch", "meilisearch", "typesense", "clickhouse",
+    "seaweedfs", "localstorage", "objectstorage", "swarm", "zbox", "zcp",
 }
 unmapped = sorted(set(data) - KNOWN)
 if unmapped:
