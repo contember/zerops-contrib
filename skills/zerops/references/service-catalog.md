@@ -84,22 +84,22 @@ Container count for managed services is fixed by the **type variant**, set at cr
 Switching is a data migration, not an edit — see
 [`operations.md`](operations.md#moving-a-managed-database-to-ha).
 
-**Only some services have a variant.** Where one exists it is the current spelling and the legacy
-`type: X@ver` + `mode: HA` form is deprecated (still remapped, ignored by validation). Where none
-exists, `mode:` remains the documented and only way to get HA.
+**Every HA-capable managed service has a variant.** It is the current spelling; the legacy
+`type: X@ver` + `mode: HA` form is deprecated (still remapped, ignored by validation). Services
+without an `:ha` variant have no HA.
 
 | Service | HA mechanism |
 |---|---|
-| PostgreSQL, MariaDB, ClickHouse, Valkey | `:single` / `:ha` type variant |
+| PostgreSQL, MariaDB, ClickHouse, Valkey, Qdrant | `:single` / `:ha` type variant |
+| Elasticsearch, Typesense, Kafka, NATS | `:single` / `:ha` type variant (listed upstream since Dec 2026) |
 | SeaweedFS | `:single` / `:ha` variant, but `:ha` is **2** containers (1:1 replication) |
-| Elasticsearch, Typesense, Kafka | `mode: HA` — **not** deprecated here, no variant exists |
-| Meilisearch, Qdrant, object storage | single node only |
+| Meilisearch | `:single` only — no HA variant |
+| object storage | single node only |
 | Local storage | `local-storage:single@1` only — no HA mode yet |
 
-The generated version tables below come from the docs site's `data.json`, which still lists the
-variant-capable services in their bare form (`mariadb@10.6`, `clickhouse@25.3`). A bare
-variant-capable type with no `mode` creates the **`:ha`** variant — always write `:single` / `:ha`.
-Write the variant anyway: `mariadb:single@10.6`, `clickhouse:single@25.3`.
+The generated version tables below come from the docs site's `data.json`, which lists every
+managed service in its full form (`mariadb:single@10.6`, `kafka:ha@3.9`). A bare variant-capable
+type with no `mode` creates the **`:ha`** variant — always write `:single` / `:ha`.
 
 ### PostgreSQL `profile`
 
