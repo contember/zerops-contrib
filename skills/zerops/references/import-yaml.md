@@ -113,7 +113,7 @@ services:
 | `type` | enum, required | Service type + version. See `service-catalog.md`. **Write the OS for runtimes**: `alpine/nodejs@22`, `ubuntu/python@3.12`. The live schema enum lists runtimes *only* in that form; a bare `nodejs@22` is legacy, still accepted, and resolves to **Ubuntu** in import (Alpine as a `zerops.yaml` `base:`). Box Workspace appears as `ubuntu/zbox@1`. |
 | `profile` | string | Scaling/tuning preset — PostgreSQL and Valkey only. See `service-catalog.md`. |
 | `profileOverrides` | map | Individual engine params. PostgreSQL requires `profile: custom` for these; Valkey accepts them alongside any profile. |
-| `mode` | enum | `NON_HA` / `HA`. Deprecated: choose the mode with the type variant (`postgresql:ha@17` / `postgresql:single@17`). A variant-capable type without a mode (`postgresql@17`) creates the **HA** variant. Runtimes have no mode — availability depends on `minContainers`. For Elasticsearch, Typesense, Kafka and other services with no variant, `mode: HA` is still the only way to get HA. |
+| `mode` | enum | `NON_HA` / `HA`. Deprecated: choose the mode with the type variant (`postgresql:ha@17` / `postgresql:single@17`). A variant-capable type without a mode (`postgresql@17`) creates the **HA** variant. Runtimes have no mode — availability depends on `minContainers`. |
 | `vault` | map | Service variables, plain or sensitive — see [`vault` entries](#vault-entries). Editable later, no redeploy needed (restart required). Non-secret runtime variables usually belong in `zerops.yaml` `run.envVariables`. |
 | `dotEnvSecrets` | string (multiline) | Sensitive variables in `.env` format. |
 | `dotEnvVariables` | string (multiline) | Plain variables in `.env` format. |
