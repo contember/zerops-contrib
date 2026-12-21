@@ -266,8 +266,8 @@ even on the same IP — restrict that with the balancer's access policy ([L7 bal
 
 Zerops runs nftables with **TCP ports 1–1024 restricted — only 22, 53, 80, 123, 443, 587, 993
 (IMAPS) and 995 (POP3S) are allowed outbound.** UDP and TCP 1025–65535 are unrestricted. Support can
-open other ports for an organization verified by a paid top-up: email `support@zerops.io` with the
-ports, the use case, the project ID and the organization ID.
+open other ports for a project once its organization is verified by a paid top-up: email
+`support@zerops.io` with the ports, the use case, the project ID and the organization ID.
 
 The consequence that bites most often is **email**: port **587 (STARTTLS) is the only usable SMTP
 port**; 25 and 465 are permanently blocked, with no exceptions. A perfectly ordinary `SMTP_PORT: "465"` silently never
@@ -318,7 +318,7 @@ Key defaults, adjustable under **Advanced balancer configuration**:
 
 **Client IP** (`X-Real-IP`, access log, access policy) is whoever connected to the balancer: the
 visitor on a dedicated IPv4, the **shared proxy** on the shared IPv4 and on `.zerops.app`, the proxy
-(e.g. Cloudflare) behind one — the visitor is then in `X-Forwarded-For`. IP-based rules need a
+(e.g. Cloudflare) behind one — the proxy usually passes the visitor in `X-Forwarded-For`. IP-based rules need a
 dedicated IPv4.
 
 GUI-configurable routing features: redirects (301/302/307/308 with `preservePath` /
@@ -326,9 +326,9 @@ GUI-configurable routing features: redirects (301/302/307/308 with `preservePath
 queue (503 when exceeded), HTTP basic auth per location, and custom static content responses.
 
 All of these are set per location (a Public Path rule) and apply to every domain in that domain
-access; changes apply on save. An access policy protects only the locations it is set on (other
-paths 404), and the `.zerops.app` subdomain bypasses it — turn the subdomain off. A domain belongs to
-one domain access, so a `www` → apex redirect needs a second domain access whose `/` location
+access; changes apply on save. An access policy protects only the locations it is set on; other
+locations stay open and only a path with no location at all gets 404. The `.zerops.app` subdomain
+bypasses it — turn the subdomain off. A domain belongs to one domain access, so a `www` → apex redirect needs a second domain access whose `/` location
 redirects.
 
 ## CDN

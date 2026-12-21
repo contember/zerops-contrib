@@ -223,8 +223,8 @@ build. The webhook still fires and shows as delivered in GitHub — it just does
 holds for any push that does not match the trigger (another branch, a tag failing the regex).
 
 A matching push whose build cannot start (no matching setup, invalid `zerops.yaml`) and a failed
-pipeline both raise a GUI notification and an email to the organization; the webhook response
-carries the error too. There are no Slack or webhook notifications — for those, deploy from CI with
+pipeline both raise a GUI notification and an email to the organization; for a build that cannot
+start, the webhook response (GitHub **Recent Deliveries**) carries the error too. There are no Slack or webhook notifications — for those, deploy from CI with
 `zcli push`, which waits and exits non-zero on failure (not with `--no-wait`).
 
 Organization repositories may need Zerops granted access separately in the GitHub application

@@ -79,11 +79,11 @@ at start — raise it for heavy initialization.
   core drops below this.
 - `minFreeCpuPercent` — 0–100, default 0 (disabled). DEDICATED only. Total free capacity across all
   cores.
+- `minFreeRamGB` — default 0.0625 (64 MB).
+- `minFreeRamPercent` — default 0 (disabled).
 
 SHARED CPU scales too, without thresholds: when a shared core is busy, Zerops adds CPU to the
 containers using most of it, up to the service's maximum.
-- `minFreeRamGB` — default 0.0625 (64 MB).
-- `minFreeRamPercent` — default 0 (disabled).
 
 RAM uses **two independent thresholds and the one yielding more free memory wins**. With 12 GB
 granted, `minFreeRamGB: 0.5` (500 MB) and `minFreeRamPercent: 5` (600 MB) → the 600 MB threshold
@@ -532,7 +532,7 @@ then restart the service. Traces appear in Kibana under *Applications → Traces
 ## Platform maintenance
 
 Zerops restarts or moves containers for server maintenance (security updates are the most frequent
-reason) on no fixed schedule — weekly in a region when many kernel fixes land — at any time of day,
+reason) on no fixed schedule — weekly in a region when many kernel security fixes land — at any time of day,
 **unannounced**. A container is down 3–10 minutes.
 
 - **Kept:** disk data, deployed version, env vars, hostname, IPs. **Lost:** memory, open

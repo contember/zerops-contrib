@@ -621,7 +621,7 @@ runtime crash. Commonly missing from the build base: `ext-pcntl`, `ext-posix` (L
    schema validation in the editor, not on the deploy to catch it.
 3. PHP uses different build and run bases: build `alpine/php@8.4`, run `alpine/php-nginx@8.4` or
    `alpine/php-apache@8.4`.
-4. Deno has no Alpine build — use `ubuntu/deno@X` in both `build.base` and `run.base`.
+4. Alpine has only Deno 2.7 — for 2.9 use `ubuntu/deno@2.9` in both `build.base` and `run.base`.
 
 Variable timing (`run.envVariables` ⇒ redeploy, secrets ⇒ restart) and the
 `userDataDuplicateKey` collision are in [`env-variables.md`](env-variables.md#when-changes-take-effect).

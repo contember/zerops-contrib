@@ -43,7 +43,7 @@ the same underlying version.
 | Advanced / HA search | Elasticsearch | Multi-node, plugins, JVM tuning |
 | Autocomplete with HA | Typesense | 3-node Raft, CORS built in |
 | Vector / similarity | Qdrant | HTTP + gRPC, cluster replication, internal-only. For simple search over data already in PostgreSQL, its full-text search or `pgvector` needs no extra service |
-| Uploads, media, backups — files that outlive a deploy | **Object storage** (S3/MinIO) | Container disk is replaced on deploy. Not covered by Zerops backups |
+| Uploads, media, backups — files that outlive a deploy | **Object storage** (S3-compatible) | Container disk is replaced on deploy. Not covered by Zerops backups |
 | A real filesystem: SQLite, Prometheus, Gitea, certs shared between services | **Local storage** | Single-kernel POSIX — locking, mmap, inotify correct across containers. Not HA; pins every connected service to one machine |
 | HA network filesystem shared between services | SeaweedFS | You mount it yourself (`weed mount`). Per-mount locks — **never a database on it** |
 | Shared POSIX filesystem | ~~Shared storage~~ | **Deprecated** — every one was converted to SeaweedFS; see [SeaweedFS](#seaweedfs) |
@@ -252,12 +252,12 @@ run:
     AWS_USE_PATH_STYLE_ENDPOINT: "true"
 ```
 
-- **Path-style addressing is mandatory** (MinIO): `forcePathStyle` / `use_path_style_endpoint` /
+- **Path-style addressing is mandatory**: `forcePathStyle` / `use_path_style_endpoint` /
   `addressing_style: path` / `pathStyleAccessEnabled`, depending on the SDK. Virtual-hosted style
   fails.
 - Never `http://` — the gateway 301-redirects to HTTPS and most SDKs do not follow it. The symptom
   is `UnknownError` or connection refused on the first bucket call.
-- `S3_REGION` is required by SDKs and ignored by MinIO; `us-east-1` is fine.
+- `S3_REGION` is required by SDKs and ignored by the storage; `us-east-1` is fine.
 - Public URL format: `{apiUrl}/{bucketName}/path/to/file`.
 
 ### Local storage
@@ -397,7 +397,7 @@ a good `zsc execOnce` key), `ZEROPS_PROMETHEUS_PORT` (metrics port on managed se
 
 `swarm@1` (Ubuntu 26.04 containers) or `swarm-vm@1` (Docker VMs, for an own kernel or running
 Docker). **Zerops Swarm is not Docker Swarm.** Type and hostname are fixed after creation. Compare
-Box Workspace (`zbox@1`, [`zbox.md`](zbox.md)): Swarm containers are ordinary Zerops containers in
+Box Workspace (`ubuntu/zbox@1`, [`zbox.md`](zbox.md)): Swarm containers are ordinary Zerops containers in
 the project, sharing the host kernel unless you pick the VM type.
 
 ```yaml
@@ -426,7 +426,8 @@ changing them restarts the VM.
   it. An expired lease returns the container to the pool **as is** (files, background processes)
   unless the next consumer acquires with `"clean": true`. Send `X-Swarm-Idempotency-Key` (16–255
   chars, secret) on acquire and fork to retry safely when a response is lost — the same key returns
-  the same container and lease. `acquire` errors `containers-preparing`, `all-reserved` and
+  the same container and lease until the lease ends (release, removal, takeover, expiry); after that
+  it reserves another container. `acquire` errors `containers-preparing`, `all-reserved` and
   `orchestrator-restarting` are retryable.
   `POST /container/run` picks or creates one, runs a command, cleans up.
 - `exec` streams NDJSON (`stdout`/`stderr` base64, final `exit` with `exitCode`; a `reason` means
