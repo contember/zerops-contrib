@@ -257,7 +257,7 @@ run:
   fails.
 - Never `http://` — the gateway 301-redirects to HTTPS and most SDKs do not follow it. The symptom
   is `UnknownError` or connection refused on the first bucket call.
-- `S3_REGION` is required by SDKs and ignored by the storage; `us-east-1` is fine.
+- `S3_REGION` is required by SDKs; Zerops accepts `us-east-1`.
 - Public URL format: `{apiUrl}/{bucketName}/path/to/file`.
 
 ### Local storage
