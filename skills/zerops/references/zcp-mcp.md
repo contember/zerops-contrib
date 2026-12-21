@@ -30,7 +30,7 @@ third answer.
 | Talks to | Zerops API | the container it runs in | Zerops API, one project only |
 | Scope | every project the token reaches | one container | **exactly one project** |
 | Interface | CLI | CLI | MCP tools (+ `zcp init`, `zcp serve`, `zcp version`) |
-| Auth | `zcli login <token>` | ambient | `ZCP_API_KEY`, falls back to a `zcli` login |
+| Auth | `zcli login <token>` | ambient | `ZCP_API_KEY` only |
 
 The same personal access token from GUI → Settings → **Access Token Management** feeds all three;
 `zcp` additionally *requires* it to be scoped to a single project. There is no raw API passthrough
@@ -56,7 +56,7 @@ in any of them — for anything none of these expose, call the [REST API](cli.md
 Still nowhere but the GUI or REST: rollback to an archived app version, domain / port / firewall
 routing, backup listing, deletion and retention, and L7 balancer configuration.
 
-`HA` / `NON_HA` is set at service creation and `zerops_scale` cannot change it either — see
+The `:ha` / `:single` variant is chosen at service creation and `zerops_scale` cannot change it either — see
 [`operations.md`](operations.md#moving-a-managed-database-to-ha).
 
 ## Tools
@@ -115,6 +115,11 @@ Switching between them is a handoff, not a sync: preserve the source tree throug
 deploy source for the next task, don't edit mounted runtime files and a local repo in parallel, and
 regenerate `.env` after any env change.
 
+In remote setup, a runtime mount works only while the mounted service runs; while it is stopped
+ZCP logs harmless `ssh: connect to host <hostname> port 22: No route to host` lines until it starts
+again or the mount is removed with `zerops_mount`. To update ZCP there, restart the `zcp` service —
+it installs the latest ZCP on every start.
+
 Remote setup also relates to the Cloud IDE / hosted-workspace access paths in
 [`networking.md`](networking.md#local-development).
 
@@ -170,10 +175,8 @@ Generate at GUI → Settings → **Access Token Management**: choose **Custom ac
 | Expired or revoked | refuses to start, or HTTP 401 / `AUTH_TOKEN_EXPIRED` |
 | Read-only project token | starts fine, then fails on every deploy, env write, restart, scale |
 
-The message `No authentication found: set ZCP_API_KEY or log in with zcli` confirms the fallback:
-**`zcp` can use a `zcli` login session** when no key is set. Upstream calls that a diagnostic
-fallback, not the normal setup — a scoped `ZCP_API_KEY` is the intended path, and it is the only one
-that enforces the single-project blast radius.
+Without a key `zcp` stops with `No authentication found: set ZCP_API_KEY`. **A `zcli` login on the
+same machine does not replace it**; set `ZCP_API_KEY` for every setup.
 
 Token permissions are bounded by the creating user's role, and a user cannot be demoted while
 holding tokens with higher permissions. See [`cli.md`](cli.md#roles-and-tokens).
@@ -269,10 +272,9 @@ required.
 2. **`zcp init` strips the token.** It regenerates `.mcp.json` from a token-less template — re-add
    `ZCP_API_KEY` before launching the agent, or the server silently will not be there.
 3. **Launch directory matters.** The agent must start in the directory containing `.mcp.json`.
-4. **The MCP server name is inconsistent upstream.** `zcp/setup/local-agent-bridge` shows
-   `"zerops"` and says the name is intentional and should not be renamed; `guides/local-development`
-   shows `"zcp"` with no `args`. Follow the setup page (`"zerops"`, `"args": ["serve"]`) and treat
-   the guide's snippet as stale.
+4. **The MCP server name is `"zerops"`, with `"args": ["serve"]`.** `zcp/setup/local-agent-bridge`
+   says the name is intentional and should not be renamed. The removed upstream
+   `guides/local-development` showed `"zcp"` with no `args`; treat copies of that snippet as stale.
 5. **VPN is not MCP auth.** They fail independently and produce different symptoms.
 6. **`.env` is a credential snapshot**, not a sync. Regenerate after every Zerops env change and keep
    it and `.mcp.json` out of git.

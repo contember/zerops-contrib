@@ -38,6 +38,10 @@ A key declared in `run.envVariables` **owns** that key. Setting a custom or secr
 same name is rejected with `userDataDuplicateKey` — the two never coexist. To change the value, edit
 `zerops.yaml` and redeploy.
 
+The other direction destroys data: **deploying a `run.envVariables` key that already exists as a
+custom or secret variable replaces that variable for good.** Removing the key from `zerops.yaml`
+later deletes it on the next deploy; the old value does not come back.
+
 Service-level beats project-level. Build and runtime are separate stores; the same key can hold
 different values in each.
 
@@ -60,7 +64,10 @@ The left-hand key is what your app reads; `${hostname_varname}` is the source.
 
 - References resolve **at container start**, so the target need not exist when you write the YAML.
 - An unresolvable reference stays **literal**: the process receives the string `${db_hostname}`.
-  No error, no empty value — the app fails later at connect time with a nonsense host.
+  No error, no empty value — the app fails later at connect time with a nonsense host. Give a
+  default with `${LOG_LEVEL:-info}`; modifiers follow `|` (`${REGION|upper}`,
+  `${STAGE:-dev|upper}`): `upper`, `lower`, `title`, `stringify` (JSON-escape), `pipe_to_comma`.
+  Unknown modifiers are ignored.
 - Hostnames are lowercase alphanumeric only, so a reference is always the plain hostname plus
   underscore plus variable name. There is no dash-to-underscore rewriting to reason about.
 
@@ -164,8 +171,8 @@ Build and runtime are separate containers with separate variable stores.
 
 | Want | From | How |
 |---|---|---|
-| Runtime var `API_KEY` | build container | `${RUNTIME_API_KEY}` — runtime `run.envVariables` are known at build time |
-| Build var `BUILD_ID` | runtime container | **Does not work in practice.** The build container is destroyed and its variables are not carried into the runtime store; `${BUILD_BUILD_ID}` arrives as a literal string. (The older reference page documents a `BUILD_` prefix for this; the newer guide says it does not work — do not rely on it.) Write the value into a deployed file, or recompute at runtime. |
+| Runtime var `API_KEY` | build container | `${RUNTIME_API_KEY}` — every service variable (`run.envVariables`, custom, secret) is there with the `RUNTIME_` prefix; bare `${API_KEY}` does not resolve in the build. `${app_API_KEY}` resolves too, but for `run.envVariables` gives the **currently deployed** version's value, not the one being built |
+| Build var `BUILD_ID` | runtime container | **Does not work.** The runtime cannot read `build.envVariables`; `${BUILD_BUILD_ID}` arrives as a literal string. Define shared values in `run.envVariables` and reference them in the build, write the value into a deployed file, or recompute at runtime. |
 
 ```yaml
 build:
@@ -308,7 +315,9 @@ you what is *set on the service*.
   regardless of case.
 - **Reserved**: system keys and the `ZEROPS_` prefix are matched case-insensitively — `PATH`, `path`
   and `zerops_foo` all fail with `userDataUseOfSystemKey`. `config` is reserved for project and
-  service variables; `port` is not reserved on runtime services.
+  service variables; `port` is not reserved on runtime services. Generated variable names of the
+  service type are reserved too, so they cannot be set in `zerops.yaml` (editable ones like `PATH`
+  only via GUI/API). Exception: an import creating a runtime service may set `PATH` (in capitals).
 - **Value**: ASCII only, no EOL characters. (Multi-line PEM values are handled by the preprocessor
   with `|` block scalars.)
 
@@ -321,8 +330,8 @@ you what is *set on the service*.
 
 An env-store change reaches the container in ~5–10 s, but a **running process keeps its boot-time
 environment**. Only newly spawned processes see the new value. A *reload* is not enough — it does
-not re-read the environment, and PHP-FPM in particular keeps its boot config. (The older reference
-page says "reload"; the newer guide says restart, and restart is what actually works.)
+not re-read the environment, and PHP-FPM in particular keeps its boot config. (The PHP
+customize-runtime page still says "reload or restart"; restart is what actually works.)
 
 **There is no `zcli service restart`.** Use the GUI's Restart action, or `zcli service stop` then
 `zcli service start`. With `minContainers: 1` that is a hard outage — see the rotation recipe below.

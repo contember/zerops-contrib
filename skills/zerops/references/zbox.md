@@ -1,7 +1,6 @@
-# Zerops Box (`zbox@1`) — sandboxes for AI agents
+# Zerops Box (`ubuntu/zbox@1`) — sandboxes for AI agents
 
-**Beta.** Behaviour, API and CLI still change. When something here disagrees
-with `zbox --help` or the workspace's OpenAPI document, trust those.
+When something here disagrees with `zbox --help` or the workspace's OpenAPI document, trust those.
 
 Zerops Box runs isolated sandboxes — each a Firecracker microVM with its own kernel — for agents
 that run untrusted code. Comparable to E2B, Daytona or Modal.
@@ -11,7 +10,7 @@ that run untrusted code. Comparable to E2B, Daytona or Modal.
 ```text
 Zerops project
 ├── your services
-└── Box Workspace service (type zbox@1) = one VM = one workspace
+└── Box Workspace service (type ubuntu/zbox@1) = one VM = one workspace
     ├── orchestrator: HTTP API on :8080, sandbox ingress on :8081
     ├── bases (images) and templates (base + size + policy, optionally warm)
     └── sandboxes (microVMs)
@@ -83,6 +82,9 @@ zbox token list; zbox token revoke <token-id>             # revocation applies f
 
 ## Create a workspace
 
+Box Workspaces run only in the `prg1` region for now; in a project in another region creation fails
+with a not-enough-capacity error.
+
 `zbox setup` does everything: new project `zbox-<timestamp>` (or `--project-id`; `--organization
 <id-or-name>` for another organization), service `zbox`, subdomain access on, default base pulled,
 8081 subdomain added as a domain. Sizes: `--cpu --ram --disk`, default 2 **shared** cores / 4 GiB /
@@ -92,12 +94,12 @@ with `zbox workspace authorize <service-id>`.
 
 Created via import YAML or GUI, the workspace starts **without a base and without a domain**:
 
-The docs write `zbox@1`; the live import schema lists it as `ubuntu/zbox@1`.
+Upstream and the live import schema write `ubuntu/zbox@1`; older docs wrote `zbox@1`.
 
 ```yaml
 services:
   - hostname: box
-    type: zbox@1
+    type: ubuntu/zbox@1
     enableSubdomainAccess: true   # the GUI form leaves it off
 ```
 

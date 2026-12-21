@@ -37,6 +37,7 @@ curl -L https://zerops.io/zcli/install.sh | sh
 ```
 
 ```sh
+zcli login                    # v1.1.3+: confirm in a browser; not in CI
 zcli login <access-token>     # token from GUI → Settings → Access Token Management
 zcli logout                   # also disconnects the VPN
 zcli version
@@ -49,6 +50,10 @@ Scoping avoids repeating `--project-id`/`--service-id`:
 zcli scope project [project-id]
 zcli scope reset
 ```
+
+The scope is saved and loaded by every project command and by plain `zcli`. A scoped project the
+current login cannot reach (scope set under another login or token, access removed) fails with
+`[403][insufficientPermissions]`: `zcli scope reset`, then scope a project you can access.
 
 ## `zcli` configuration
 
@@ -67,11 +72,13 @@ workspaceState: "clean"
 ```
 
 Any flag can be set as an environment variable: `ZEROPS_` + the uppercased **full** flag name
-(not the shorthand).
+(not the shorthand) without its dashes, so `--service-id` is `ZEROPS_SERVICEID`. `ZEROPS_SERVICE_ID`
+is not read.
 
 ```sh
 export ZEROPS_PROJECTID=...
 export ZEROPS_WORKSPACESTATE=clean
+export ZEROPS_NOWAIT=true
 ```
 
 Special variables:
@@ -93,7 +100,7 @@ export it) so `zcli login` actually takes effect.
 
 | Command | Purpose |
 |---|---|
-| `zcli login <token>` | Authenticate |
+| `zcli login [token]` | Authenticate. Without a token (v1.1.3+) it opens a browser; `--browser` forces that even with `ZEROPS_TOKEN` set |
 | `zcli logout` | Disconnect VPN and log out |
 | `zcli vpn up [project-id]` | Connect. `--auto-disconnect`, `--mtu int` (default 1420), `-P/--project-id`, `--skip-check-installation`, `--skip-dns-setup` (then use IPs, not hostnames), `--skip-vpn-test` |
 | `zcli vpn down` | Disconnect |
@@ -104,7 +111,7 @@ export it) so `zcli login` actually takes effect.
 |---|---|
 | `zcli project list` | |
 | `zcli project create` | `--name`, `--org-id`, `--mode light\|serious` (default `light`), `--tags`, `--env-isolation service\|none`, `--ssh-isolation` (default `vpn`), `--location` (primary/fallback location, e.g. `eu-central`), `--out` (Go template) |
-| `zcli project delete [project-id]` | `--confirm` skips the prompt |
+| `zcli project delete [project-id]` | `--confirm` skips the prompt. Also releases the project's dedicated IPv4 |
 | `zcli project env` | Print project env vars. `--export` prefixes `export`, `--template`, `--service`, `--user-only` |
 | `zcli project project-import <file>` | Create project + services from import YAML. `--org-id`, `--working-dir` |
 | `zcli project service-import <file>` | Add services to an existing project. `-P/--project-id` |
@@ -123,8 +130,8 @@ export it) so `zcli login` actually takes effect.
 | `zcli service log` | See below |
 
 **There is no `zcli backup` command.** `features/backup.mdx` documents `zcli backup create <service>
---tags …` and tells you to run `zcli backup --help`; neither exists in **v1.1.0**, the current
-release (verified against `zcli --help`, `zcli service --help` and `zcli project --help`). For a
+--tags …` and tells you to run `zcli backup --help`; neither exists in **v1.1.0**
+(verified against `zcli --help`, `zcli service --help` and `zcli project --help`). For a
 headless backup use `zsc backup-create <stackName>` from inside a container — which takes **no
 `--tags` flag**, so a *protected* tag cannot be set headlessly at all. See
 [backups](operations.md#backups).
@@ -153,6 +160,7 @@ The two commands do **not** share a flag set — verified against `--help` in v1
 | `-w, --workspace-state` | ✓ | — | `all` (default) / `clean` (HEAD without local changes) / `staged` |
 | `--no-git` | ✓ | — | Upload the working directory as-is. Incompatible with `--workspace-state` and `--deploy-git-folder` |
 | `--disable-logs` | ✓ | — | Do not stream build logs |
+| `--no-wait` | ✓ | ✓ | v1.1.2+, per upstream. Exit once the deploy process exists; a later build or deploy failure no longer fails the CI job. Env `ZEROPS_NOWAIT=true` |
 | `--path-to-file-or-dir <p>` | — | ✓ | **What to deploy.** Repeatable, default `.` |
 
 `--path-to-file-or-dir` is the flag that makes `deploy` useful: it takes the pre-built artifacts
@@ -326,18 +334,20 @@ Run inside containers — from the GUI web terminal, over SSH, or from `zerops.y
 
 ### `zsc install <base>`
 
-Adds a technology to the current container.
+Adds a technology to a build or runtime container; use it in `build.prepareCommands` or
+`run.prepareCommands`. **It needs `sudo`.** The OS in the name is optional and defaults to the
+container's (`python@3.12` in an Alpine container is `alpine/python@3.12`).
 
 ```sh
-zsc install python@3.11
-zsc install rust@1.78
+sudo zsc install alpine/rust@stable
+sudo zsc install ubuntu/dotnet@8
 ```
 
 ```yaml
 run:
-  base: nodejs@22
+  base: ubuntu/nodejs@22
   prepareCommands:
-    - zsc install python@3.11
+    - sudo zsc install ubuntu/python@3.12
 ```
 
 ### `zsc exec-once <key> -- <command>`
@@ -352,6 +362,10 @@ zsc exec-once ${ZEROPS_appVersionId} -- php /var/bin/console migrations:continue
 
 `-r/--retryUntilSuccessful` retries on a different container until it succeeds. On failure without
 that flag, all containers report the command failed.
+
+The result is remembered per key: a later run with a key that succeeded skips the command, one that
+failed reports the failure again (unless `--retryUntilSuccessful`). Use one key per command, e.g.
+`${ZEROPS_appVersionId}-migrate` and `${ZEROPS_appVersionId}-seed`.
 
 ### `zsc debug continue|success|fail`
 
@@ -482,6 +496,6 @@ run:
 | `zsc crontab list \| run` | Inspect or trigger cron entries from `zerops.yaml` |
 | `zsc set-env <key> <value> [--sensitive]` | Set or update a variable of the current service; `-` reads stdin. Without `--sensitive` an existing variable keeps its secret flag and a new one is plain. `setSecretEnv` / `set-secret-env` is the deprecated always-sensitive form |
 | `zsc test tcp <host>:<port>` | Connectivity probe. `--timeout` (30s), `--dialTimeout` (2s), `-4`, `-6` |
-| `zsc fail-me` | Deliberately fail the container (testing) |
+| `zsc fail-me` | Mark the current container failed; Zerops replaces it with a new one (same as deleting it in the GUI). Files on the old container's disk are lost. Not in build or runtime-prepare containers |
 | `zsc resources` | Current CPU/RAM/disk allocation |
 | `zsc version`, `zsc help`, `zsc completion <shell>` | |

@@ -27,7 +27,9 @@ Per project:
   Encrypt, auto-renewed), round-robin with health checks, connection pooling. With the Serious core
   it runs as 2 HA containers; with the Lightweight core it runs inside the single core container, so
   the project is unreachable while that container's server is under maintenance.
-- **L3 core balancer** — IP addresses and direct TCP/UDP port access, integrated firewall.
+- **L3 core balancer** — IP addresses and direct TCP/UDP port access, integrated firewall. The web
+  terminal and the private network between services also pass through it, so with the Lightweight
+  core both are down while the core container's server is under maintenance.
 
 Services are not publicly reachable until you configure access. Internal communication works
 immediately.
@@ -54,7 +56,12 @@ Rules:
   [`service-catalog.md`](service-catalog.md#generated-environment-variables).
 - HTTP ports must be declared in `run.ports` in the target's `zerops.yaml`. Webserver runtimes
   (`php-*`, `nginx`, `static`) declare none — their port is implicit.
-- Service discovery is automatic — no configuration.
+- Service discovery is automatic — no configuration. A multi-container hostname resolves to the
+  containers that are *ready* (after the readiness check; removed before a stop on deploy or
+  scale-down). Records live 5 s — a client caching them longer hits containers that are gone.
+- **Listen on all interfaces.** Every hostname resolves to IPv4 and IPv6; the public balancer
+  connects over IPv4. `::` on Linux accepts both unless `IPV6_V6ONLY`; if only one is possible, use
+  `0.0.0.0`.
 - **Cross-project private networking is impossible.** Bridge projects via public access.
 - Environment variables are not shared automatically — see
   [`env-variables.md`](env-variables.md#cross-service-references).
@@ -63,9 +70,13 @@ Rules:
 
 Work in order:
 
-1. **Binding address** — is the app on `0.0.0.0`? `127.0.0.1`/`localhost` is the #1 cause.
-   `app.listen(3000, '0.0.0.0')`, `server.address: 0.0.0.0` for Spring, `HOST=0.0.0.0` for Node.
-2. **Port match** — does the app listen on the port declared in `run.ports`?
+1. **Binding address** — is the app on all interfaces (`0.0.0.0` / `::`)? `127.0.0.1`/`localhost`
+   is the #1 cause. Node and Go: omit the host (`app.listen(3000)` listens on `::`); Fastify
+   defaults to localhost — `host: '::'`; Spring binds all interfaces by default — never set
+   `server.address: localhost`. Readiness and health checks connect to `localhost`, so they pass
+   even when this is wrong.
+2. **Port match** — does the app listen on the port declared in `run.ports` with
+   `httpSupport: true`, and does the public access point at it?
 3. **App running** — check the runtime log for a crash or startup error.
 4. **Health check** — if configured, is it returning 2xx / exit 0?
 5. **Readiness check** — traffic only routes after it passes.
@@ -83,10 +94,15 @@ service or over the VPN.
 | Custom domain | production | needs IPv4/IPv6, DNS setup |
 | Direct port access | non-HTTP protocols | runtime services and PostgreSQL only |
 
+Subdomain and domain access need a *deployed* service with a port that has `httpSupport: true`
+(default `false`; `static`, `nginx` and `php-*` without ports get port 80 automatically). Without one
+the GUI hides the subdomain and domain sections for the service.
+
 ## Zerops subdomains
 
-Enable with `enableSubdomainAccess: true` in the import YAML, or the **Zerops subdomain access**
-toggle under *Subdomain & domain & IP access*, or `zcli service enable-subdomain`.
+Enable with `enableSubdomainAccess: true` in the import YAML, or **Enable Zerops Subdomain Access?**
+in the *Public Access through zerops.app Subdomain* section of *Subdomain & domain & IP access*, or
+`zcli service enable-subdomain`.
 
 URL shape: `{hostname}-{prefix}[-{port}].{rest}`. With hostname `appdev`, prefix `1df2`, region
 segment `prg1.zerops.app` and port 3000:
@@ -127,16 +143,24 @@ its own. Deploy first, then `zops service enable-subdomain <service>` / `zcli se
 next pass.
 
 Limitations: shared HTTPS balancer across all Zerops projects (scalability bottleneck), hard
-**50 MB** upload cap, not configurable. Development and testing only.
+**50 MB** upload cap, not configurable; the app sees the shared proxy's address, not the visitor's.
+Development and testing only.
 
 ## Custom domains
 
 1. Assign IP addresses (below).
-2. Service detail → *Subdomain & domain & IP access* → **Setup first domain access**.
+2. Project → *Project & Services Access Overview* → *HTTP Balancer (L7) Configuration & Public
+   Accesses Through Domains* → **Set up the first domain access** (also reachable from the service's
+   *Subdomain & domain & IP access*).
 3. Enter one or more domains, choose SSL management (Let's Encrypt recommended — Zerops installs
    and renews automatically, free).
-4. Define routing rules: **source** = public path, **destination** = service + internal port.
+4. Define routing rules: **Public Path** (starts with `/`, each path once per domain access) →
+   **Service + Port**. One app needs only `/`.
 5. Configure DNS at your registrar.
+
+Changes apply on save; there is no publish step. With SSL on and the certificate issued, every plain
+HTTP request gets a `301` to HTTPS (except `/.well-known/acme-challenge/`) — not configurable;
+plain-HTTP-only clients need direct port access.
 
 Traffic path: public IP → project's dedicated HTTPS balancer → SSL termination → plain HTTP to your
 container. The balancer runs 2 containers with the Serious core (inside the single core container
@@ -153,9 +177,10 @@ Two ways to point a domain at the project:
   **both** records: Zerops reverse-looks-up the AAAA record to verify ownership for SNI routing, and
   without it routing fails silently.
 - **CNAME** — for subdomains, or at the apex with a provider that supports CNAME flattening. Take
-  the target from GUI → service → **Public access & internal ports** → the **CNAME** option; Zerops
-  creates A/AAAA records behind it. **With any CDN or proxy in front, toggle off "Shared IPv4
-  included in the CNAME"** or routing breaks.
+  the target from the domain access dialog's **Prepare records at your DNS provider** card, **CNAME**
+  tab; Zerops creates A/AAAA records behind it. **With any CDN or proxy in front, toggle off "Shared
+  IPv4 included in the CNAME"** or routing breaks. With that toggle off and no dedicated IPv4, a
+  DNS-only CNAME is IPv6-only — `curl -4` fails with `Could not resolve host`.
 
 Certificates: a plain domain validates over HTTP-01, so it must already route to the service before
 the certificate can issue. Wildcards need DNS-01 — `CNAME _acme-challenge.<domain>` →
@@ -170,6 +195,12 @@ curl -4 -v https://<domain>    # test each stack separately
 curl -6 -v https://<domain>
 ```
 
+Zerops checks each domain before issuing a certificate: it resolves all A/AAAA records and sends
+HTTP on port 80 to each; every address must lead to the project. *Pending* means the project's
+balancer has not confirmed the config yet (not DNS; contact support if it stays); *failed* means a
+stray A/AAAA record (registrar defaults), inconsistent name servers, or a proxy blocking port 80 or
+`/.well-known/acme-challenge/`. Failed checks retry after 30 s, then less often, down to daily.
+
 `zops route http get <domain>` reports what the platform itself thinks — `dnsCheckStatus` per
 domain and `sslStatus` for the certificate — which separates "DNS has not propagated" from
 "certificate never issued". After fixing a record, `zops route http dns-check <domain>` asks for a
@@ -179,9 +210,9 @@ re-check instead of waiting for the platform's own schedule.
 
 | Type | Cost | Notes |
 |---|---|---|
-| IPv6 | free | One per project, auto-activated with the first domain. Recommended alongside IPv4. |
+| IPv6 | free | One per project, assigned at project creation. Recommended alongside IPv4. |
 | Shared IPv4 | free | **HTTP/HTTPS only**, limited connections, shorter timeouts, blacklist risk. Requires **both A and AAAA** records — Zerops reverse-looks-up the AAAA record for SNI ownership verification; without it routing fails silently. Not for production. |
-| Dedicated IPv4 | $3 per month | All protocols, one per project, shared by all its services. Called **unique IPv4 address** in the GUI. **Recommended for production.** |
+| Dedicated IPv4 | $3 per month | All protocols, one per project, shared by all its services. Called **unique IPv4 address** in the GUI. Stable while active (a forced change is announced 14+ days ahead, emergencies aside). The app sees visitors' IPv4 addresses. **Recommended for production.** |
 
 **Dedicated IPv4 lifecycle.** Activation needs an active project, at least one past top-up in the
 organization, and a balance covering the first month. Monthly subscription from the activation
@@ -190,6 +221,11 @@ moment, charged in advance, never refunded. **Releasing** it (GUI *Add-ons*, `PU
 with the organization and is reused free by the next activation on any of its projects. **The next
 activation may get a different address — recheck DNS A records.** Zerops also releases it when it
 stops a project for lack of credit, and starting the project again does not bring it back.
+
+**Outbound source address** is per project, never per service: the dedicated IPv4 if active
+(allowlistable), otherwise the region's shared IPv4, which every project without a dedicated one
+uses — a remote IP block can hit you for others' traffic. Shared IPv4 (same in and out): `prg1`
+`93.185.106.128`, `ny1` `46.243.52.17`, `sea1` `46.243.53.17`. Outbound IPv6 uses the project's IPv6.
 
 ## Direct port access
 
@@ -200,10 +236,12 @@ Available for **runtime services and PostgreSQL** only.
 - TCP and UDP.
 - Each public port maps to any internal port; several public ports may share one internal port.
 - IPv4 and IPv6 configured independently.
-- Configure under *Subdomain & domain & IP access* (runtimes) or *Public Access through IP
-  Addresses* (PostgreSQL). Upstream's PostgreSQL page (2026-12) says a change takes effect on save,
-  with no publish step; for runtimes it does not say. Headlessly this is `zops route port create|update|delete`, which syncs for
+- Configure under *Project & Services Access Overview* → *Direct IP Accesses to Services*, or on the
+  service: *Subdomain & domain & IP access* (runtimes; *Direct access through IP address* without an
+  HTTP port) or *Direct IP access* (PostgreSQL). A GUI change takes effect on save, with no publish
+  step. Headlessly this is `zops route port create|update|delete`, which syncs for
   you; a change made through the raw API is staged until `zops route port sync`.
+- Deleting the ports does not release the dedicated IPv4; IPv4 and IPv6 ports are separate.
 
 PostgreSQL public access always routes through pgBouncer on `6432` over TLS. The replica port
 `5433` is never exposed publicly.
@@ -221,14 +259,18 @@ Rules accept a single IP or a CIDR range. Set them with
 database port to one workstation. `--firewall-ip-range` replaces the whole list rather than
 appending, so a tightened whitelist is one call.
 
+These rules cover direct port access only, never domain traffic through the L7 balancer on 80/443,
+even on the same IP — restrict that with the balancer's access policy ([L7 balancer](#l7-balancer)).
+
 ### Outbound, platform-wide
 
-Zerops runs nftables with **TCP ports 1–1024 restricted — only 22, 53, 80, 123, 443 and 587 are
-allowed outbound.** UDP and TCP 1025–65535 are unrestricted. Changing this requires emailing
-`support@zerops.io` with the Project ID and Organization ID.
+Zerops runs nftables with **TCP ports 1–1024 restricted — only 22, 53, 80, 123, 443, 587, 993
+(IMAPS) and 995 (POP3S) are allowed outbound.** UDP and TCP 1025–65535 are unrestricted. Support can
+open other ports for an organization verified by a paid top-up: email `support@zerops.io` with the
+ports, the use case, the project ID and the organization ID.
 
 The consequence that bites most often is **email**: port **587 (STARTTLS) is the only usable SMTP
-port**; 25 and 465 are permanently blocked. A perfectly ordinary `SMTP_PORT: "465"` silently never
+port**; 25 and 465 are permanently blocked, with no exceptions. A perfectly ordinary `SMTP_PORT: "465"` silently never
 connects.
 
 **Verified live, and the failure mode matters:** the firewall **drops, it does not reject**. A probe
@@ -274,9 +316,20 @@ Key defaults, adjustable under **Advanced balancer configuration**:
 | `send_timeout` | 2s | 1s–300s |
 | `proxy_buffering` | on | on/off |
 
+**Client IP** (`X-Real-IP`, access log, access policy) is whoever connected to the balancer: the
+visitor on a dedicated IPv4, the **shared proxy** on the shared IPv4 and on `.zerops.app`, the proxy
+(e.g. Cloudflare) behind one — the visitor is then in `X-Forwarded-For`. IP-based rules need a
+dedicated IPv4.
+
 GUI-configurable routing features: redirects (301/302/307/308 with `preservePath` /
 `preserveQuery`), CIDR access policies (403 on deny), per-IP or per-domain rate limiting with burst
 queue (503 when exceeded), HTTP basic auth per location, and custom static content responses.
+
+All of these are set per location (a Public Path rule) and apply to every domain in that domain
+access; changes apply on save. An access policy protects only the locations it is set on (other
+paths 404), and the `.zerops.app` subdomain bypasses it — turn the subdomain off. A domain belongs to
+one domain access, so a `www` → apex redirect needs a second domain access whose `/` location
+redirects.
 
 ## CDN
 
@@ -288,14 +341,17 @@ Two modes today:
 
 | Mode | Serves | URL | Project env var |
 |---|---|---|---|
-| **Object storage** | files in a Zerops object-storage bucket | `https://storage.cdn.zerops.app/<bucket>/path` | `${storageCdnUrl}` |
+| **Object storage** | files in a Zerops object-storage bucket | `https://storage.cdn.zerops.app/<region>/<bucket>/path` | `${storageCdnUrl}` |
 | **Static** | static assets behind a custom domain | `https://static.cdn.zerops.app/<domain>/path` | `${staticCdnUrl}` |
 
 An API mode (`${apiCdnUrl}`) is announced but not released.
 
 - Object-storage mode: enable the CDN option on the service (`zops cdn storage enable <service>`),
-  then set a **public read** policy — private objects are never cached, they always fall through
-  to origin.
+  then set a **public read** policy on the bucket — private objects are never cached, they always
+  fall through to origin; keep private files in a separate storage service. The URL path starts
+  with the storage service's region (its `location` variable, which may differ from the project's —
+  not `zeropsLocation`): `STORAGE_CDN: ${storageCdnUrl}/${storage_location}/${storage_bucketName}`.
+  The region-less form works only for `prg1` and only for old links.
 - Static mode: enable **"Enable CDN for static files"** on the domain in the L7 balancer section,
   or pass `--cdn` to `zops route http create` / `zops route http update`.
   **Wildcard domains are not supported**; use specific names.
@@ -371,7 +427,7 @@ storage are not SSH-able — reach those with their own client over the VPN.
 
 Every service detail page has a **Remote Web Terminal**: no VPN, instant, and **never blocked by
 SSH isolation rules**. It is the emergency access route and the right first answer to "get me a
-shell". The GUI also has a **file browser** with a container selector for inspecting the deployed
+shell" — except during maintenance of a Lightweight core's server, when it is down. The GUI also has a **file browser** with a container selector for inspecting the deployed
 filesystem.
 
 ### SSH over the VPN
@@ -418,7 +474,8 @@ win over allow rules at the same specificity, and a broad block can make a later
 | Only one service may SSH out | `vpn service@gateway` |
 | Everyone except one service | `project -service@untrusted` |
 
-Web terminal access bypasses all of these, always.
+Web terminal access bypasses all of these, always. A change applies to new SSH sessions at once, no
+restart; open sessions continue.
 
 If an SSH connection is refused, check `sshIsolation` before assuming a network fault — and use the
 web terminal in the meantime.
