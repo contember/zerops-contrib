@@ -89,7 +89,7 @@ brackets that break inline YAML.
 ```yaml
 services:
   - hostname: app             # required
-    type: nodejs@22           # required
+    type: alpine/nodejs@22    # required
     priority: 10
     enableSubdomainAccess: true
     startWithoutCode: false
@@ -109,7 +109,7 @@ services:
 
 | Field | Type | Notes |
 |---|---|---|
-| `hostname` | string, required | Max **25 chars, lowercase `[a-z0-9]` only** — dashes, underscores and uppercase are rejected (`serviceStackNameInvalid`). Unique within the project. |
+| `hostname` | string, required | Max **25 chars, lowercase `[a-z0-9]` only, starting with a letter** — dashes, underscores and uppercase are rejected (`serviceStackNameInvalid`). Unique within the project. |
 | `type` | enum, required | Service type + version. See `service-catalog.md`. **Write the OS for runtimes**: `alpine/nodejs@22`, `ubuntu/python@3.12`. The live schema enum lists runtimes *only* in that form; a bare `nodejs@22` is legacy, still accepted, and resolves to **Ubuntu** in import (Alpine as a `zerops.yaml` `base:`). Box Workspace appears as `ubuntu/zbox@1`. |
 | `profile` | string | Scaling/tuning preset — PostgreSQL and Valkey only. See `service-catalog.md`. |
 | `profileOverrides` | map | Individual engine params. PostgreSQL requires `profile: custom` for these; Valkey accepts them alongside any profile. |
@@ -120,14 +120,14 @@ services:
 | `envVariables` / `envSecrets` | map | Deprecated, use `vault`. Plain / sensitive variables; still accepted. |
 | `sshIsolation` | string | SSH access rules, default `vpn`. See [`networking.md`](networking.md#sshisolation). |
 | `envIsolation` | enum | Per-service override of the project setting. May also be nested under `envVariables`/`envSecrets`, in which case the nested value wins. |
-| `buildFromGit` | URL | One-time build from a **public** GitHub/GitLab repo. A private repo fails at clone with no build log. **No trailing `.git`** — that fails the same way. |
+| `buildFromGit` | URL | One-time build from a **public** GitHub/GitLab repo. A private repo fails at clone with no build log. **No trailing `.git`** — that fails the same way. A branch: append `@<branch>` (`https://github.com/myorg/myapp@develop`); tags and commit SHAs are not supported. |
 | `startWithoutCode` | bool | Default `false`. `true` starts runtime containers before any deploy — useful for a container to SSH into. Version working setup steps into `run.prepareCommands` afterwards. On Swarm it makes the pool usable before a first deploy. |
-| `enableSubdomainAccess` | bool | Default `false`. Enables the `.zerops.app` subdomain. Dev/testing only. |
+| `enableSubdomainAccess` | bool | Default `false`. Enables the `.zerops.app` subdomain. Dev/testing only. On a runtime it takes effect only with `buildFromGit` or `zeropsYaml` (ports come from `zerops.yaml`); otherwise it is ignored — enable the subdomain after the first deploy. |
 | `priority` | integer | Higher = created sooner. Use it to bring databases up before the app. |
 | `override` | bool | Default `false`. **Runtime services only.** `true` replaces an existing service of the same hostname and triggers a redeploy. |
 | `objectStorageSize` | integer | Whole number 1–100 (GB), object-storage only. Changeable in the GUI afterwards. |
-| `objectStoragePolicy` | enum | `private` / `public-read` / `public-objects-read` / `public-write` / `public-read-write` / `custom`. |
-| `objectStorageRawPolicy` | JSON | Custom S3 policy; `{{ .BucketName }}` placeholder available. |
+| `objectStoragePolicy` | enum | `private` / `public-read` / `public-objects-read` / `public-write` / `public-read-write`. The schema still lists `custom`, but custom policies are not supported. |
+| `objectStorageRawPolicy` | JSON | Not supported — do not use (still in the schema). |
 | `enableCdn` | bool | Object storage only: put the bucket behind the CDN. |
 | `zeropsSetup` | string | Which `setup:` from `zerops.yaml` to use. Defaults to the hostname. |
 | `zeropsYaml` | object | Inline `zerops.yaml`; used instead of the repo's file. |
@@ -212,14 +212,14 @@ If the named setup does not exist, the import fails.
 ```yaml
 services:
   - hostname: app
-    type: nodejs@22
+    type: alpine/nodejs@22
     buildFromGit: https://github.com/myorg/myapp
     zeropsSetup: backendapi
     zeropsYaml:
       zerops:
         - setup: backendapi
           build:
-            base: nodejs@22
+            base: alpine/nodejs@22
             buildCommands: [npm ci, npm run build]
             deployFiles: ./
             cache: node_modules
@@ -252,7 +252,7 @@ project:
   name: myapp
 services:
   - hostname: app
-    type: nodejs@22
+    type: alpine/nodejs@22
     vault:
       SECRET_KEY:
         value: <@generateRandomString(<64>)>
@@ -292,10 +292,10 @@ them as ordinary text and the second pass resolves them.
 | `generateRandomInt(<min>, <max>)` | Random integer, inclusive. |
 | `pickRandom(<a>, <b>, …)` | One of the given values. |
 | `setVar(<name>, <content>)` | Stores and returns `content`. Overwrites an existing name. |
-| `getVar(name)` | Retrieves a stored value. **Name is unwrapped.** Errors if missing. |
+| `getVar(name)` | Retrieves a stored value. **Name is unwrapped** — `getVar(<name>)` returns the literal text `name`. Errors if missing. |
 | `generateRandomStringVar(<name>, <len>)` | `generateRandomString` + `setVar` in one. |
 | `generateJWT(<secret>, <jsonPayload>)` | HS256 JWT. Defaults `iss: zerops`, `iat: now`. |
-| `getDateTime(<mask>[, <timezone>])` | Formatted current time. Default timezone GMT. |
+| `getDatetime(<mask>[, <timezone>])` | Formatted current time. Default timezone GMT. |
 | `generateED25519Key(<name>)` | ED25519 keypair. |
 | `generateRSA2048Key(<name>)` | RSA-2048 keypair. |
 | `generateRSA4096Key(<name>)` | RSA-4096 keypair. |
@@ -303,7 +303,7 @@ them as ordinary text and the second pass resolves them.
 Key functions store variants under `<name>Public`, `<name>PublicSsh`, `<name>Private`,
 `<name>PrivateSsh` (ED25519 only for the last) and return the public key.
 
-`getDateTime` mask tokens: `YYYY YY`, `MMMM MMM MM M`, `DDDD DD D dddd ddd`, `HH hh h`, `mm m`,
+`getDatetime` mask tokens: `YYYY YY`, `MMMM MMM MM M`, `DDDD DD D dddd ddd`, `HH hh h`, `mm m`,
 `ss s`, `S`, `A a`, `ZZZ zz Z`.
 
 ### Generated keys are multiline
@@ -312,7 +312,7 @@ Key functions store variants under `<name>Public`, `<name>PublicSsh`, `<name>Pri
 #yamlPreprocessor=on
 services:
   - hostname: app
-    type: nodejs@22
+    type: alpine/nodejs@22
     vault:
       GENERATED_PUBLIC_KEY:
         value: |

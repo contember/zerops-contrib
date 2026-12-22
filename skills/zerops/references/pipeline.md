@@ -17,10 +17,10 @@
 
 | Method | How |
 |---|---|
-| Continuous deployment | Connect a GitHub/GitLab repo in *Pipelines & CI/CD settings*, or `zops repo connect <owner/name> <service> --branch main`. Trigger on push to a branch or on a new tag (optional regex filter). |
+| Continuous deployment | Connect a GitHub/GitLab repo in *Pipelines & CI / CD settings*, or `zops repo connect <owner/name> <service> --branch main`. Trigger on push to a branch or on a new tag (optional regex filter). |
 | On demand, CLI | `zcli service push` / `zops push` (build + deploy), or `zcli service deploy` / `zops deploy` (deploy only) |
 | On demand, from the connected repo | `zops repo build <service>` — rebuilds the repository head without a push |
-| On demand, GUI | *Pipelines & CI/CD settings* → **Re-deploy last pipeline** or **Trigger new pipeline** |
+| On demand, GUI | *Pipelines & CI / CD settings* → **Re-deploy last pipeline** or **Trigger new pipeline** |
 | One-time at import | `buildFromGit: <public-repo-url>` in the import YAML |
 | Any Git URL, no webhook | `zops pipeline trigger <service> --from-git <url>` — the same mechanism as `buildFromGit`, on demand |
 
@@ -29,7 +29,7 @@ webhook build.
 
 ## Build phase
 
-A temporary build container is created and destroyed afterwards, regardless of outcome.
+A temporary build container is created for each build.
 
 1. **Container creation** — from `build.base`. The OS is part of it (`ubuntu/nodejs@22`); a bare
    `nodejs@22` resolves to Alpine. The `os:` key is deprecated.
@@ -40,7 +40,9 @@ A temporary build container is created and destroyed afterwards, regardless of o
 5. **`buildCommands`** — the actual build, in `/build/source`.
 6. **Artifact upload** — files matching `deployFiles` stored internally.
 7. **Cache preservation** — files matching `cache:` moved to `/build/cache`.
-8. **Container deletion.**
+8. **Container stopped and kept** for the cache, or deleted when nothing is cached.
+
+A failed build stops the pipeline before deploy; the active version keeps serving.
 
 ### Limits
 
@@ -51,7 +53,9 @@ A temporary build container is created and destroyed afterwards, regardless of o
 | Disk | 1 GB | 100 GB |
 
 Build containers start small and scale up automatically. They are **not charged separately**, but
-build time is **limited** by the project core plan; more can be bought. The whole pipeline has a hard **60-minute** limit with no retry.
+build time is **limited** by the project core plan; more can be bought. The whole pipeline has a hard **4-hour** limit with no retry.
+A build that hits it usually waits on a prompt (use `-y` / `--no-interaction`, or `CI=true` in
+`build.envVariables`) or runs a server or watcher (`npm run dev`) in `buildCommands`.
 
 ### Command semantics
 
@@ -65,18 +69,20 @@ build time is **limited** by the project core plan; more can be bought. The whol
 
 Two layers:
 
-| Layer | Contains | Valid while |
+| Layer | Contains | Kept |
 |---|---|---|
-| Base | OS, packages, `prepareCommands` output | `prepareCommands` unchanged |
-| Build | files listed in `cache:` after `buildCommands` | cache config unchanged |
+| Build container | OS, `prepareCommands` output, everything written outside `/build/source` | kept when `cache:` is set (paths or `true`) or `prepareCommands` exist; otherwise deleted |
+| Cached paths | files listed in `cache:`, inside `/build/source` | only listed paths; the rest of `/build/source` is removed |
 
-The layers are **coupled** — invalidating the base layer also invalidates the build layer.
+The layers are **coupled** — invalidation drops both.
 
-Any change to `build.base` (including its OS prefix), `build.prepareCommands` or `build.cache` invalidates both.
+Any change to `build.base` (including its OS prefix) or `build.prepareCommands` invalidates both.
 Adding `vim` to `prepareCommands` throws away your cached `node_modules`.
 
-Manual invalidation: GUI → service → *Pipelines & CI/CD Settings* → **Invalidate build cache**.
-Restoring an archived app version also invalidates the cache.
+Manual invalidation: GUI → service → *Pipelines & CI / CD settings* → *Pipeline history* →
+**Clear build cache** (shown only when a cache exists). Restoring an archived app version also
+invalidates the cache. Clear it after Zerops updates a base image, so the build uses the new image.
+The build cache and the runtime prepare image are cleared separately.
 
 Recommended `cache:` values:
 
@@ -105,9 +111,13 @@ Optional. Runs after build, before deploy, whenever `run.prepareCommands` is def
 
 The image is reused unless it is the first deploy, or `run.base` /
 `run.prepareCommands` / the contents of `build.addToRunPrepare` changed, or the cache was cleared
-manually (*Pipelines & CI/CD settings* → **Clear runtime prepare image**).
+manually (*Pipelines & CI / CD settings* → *Pipeline history* → **Clear runtime prepare image**).
 
 Use it for: system libraries (`sudo apk add imagemagick`), C-extension dependencies, system tools.
+
+Zerops updates runtime images in place (same version). A running container keeps its old image until
+replaced (deploy, deleting the container, `zsc fail-me`); with `run.prepareCommands` the cached image
+keeps the old base, so clear the runtime prepare image and deploy again.
 
 **Do not** put application code in the runtime image — deploy files arrive separately. Local
 Storage volumes are not mounted and start commands (a SeaweedFS `weed mount`) do not run during
@@ -127,9 +137,13 @@ Per container:
 Containers deploy **in parallel**.
 
 **Subsequent deploys** start the same number of new containers as currently exist; both versions
-run briefly; old containers are then removed from the balancer, their processes terminated, and
+run briefly; old containers are then removed from the balancer, their processes stopped, and
 the containers deleted. That is the default zero-downtime rolling deploy
 (`deploy.temporaryShutdown: false`).
+
+**Stopping a container** (deploy, scale-down, stop, restart, reload, delete): every `start` /
+`startCommands` process gets `SIGTERM` at once and is killed after **5 seconds**. Handle `SIGTERM`;
+work longer than that (a queue job) must be safe to rerun.
 
 Set `temporaryShutdown: true` only when two versions genuinely cannot coexist — exclusive schema
 migrations, singleton locks. It causes downtime.
@@ -139,7 +153,7 @@ are separate concerns.
 
 ## Readiness and health checks
 
-`deploy.readinessCheck` gates traffic during a deploy; `run.healthCheck` monitors the live app
+`deploy.readinessCheck` gates traffic after each container start (deploy or restart); `run.healthCheck` monitors the live app
 continuously. Parameters, timeout semantics and failure behavior:
 [`zerops-yaml.md`](zerops-yaml.md#health-and-readiness-checks).
 
@@ -160,7 +174,7 @@ builds — filter by service hostname and check timestamps.
 
 Zerops keeps the **10 most recent** versions; older ones are deleted automatically.
 
-GUI → service → *Pipelines & CI/CD settings* shows the active version and the archive. Per version
+GUI → service → *Pipelines & CI / CD settings* shows the active version and the archive. Per version
 you get the `zerops.yaml` that produced it, the build log, the runtime-prepare log, and a
 downloadable artifact.
 
@@ -174,7 +188,7 @@ Three levels, in increasing order of control: the native repository connection, 
 
 ### Native repository connection
 
-The zero-config path. GUI → service → **Build, Deploy, Run Pipeline Settings** →
+The zero-config path. GUI → service → **Pipelines & CI / CD settings** →
 **Connect with a GitHub repository** (or GitLab), authorize, pick the repo, pick the trigger:
 
 | Trigger | Behavior |
@@ -182,7 +196,9 @@ The zero-config path. GUI → service → **Build, Deploy, Run Pipeline Settings
 | **New tag** | builds on every new tag; optional regex filter. **Recommended for production.** |
 | **Push to branch** | builds on every push to the named branch |
 
-The repo needs a valid `zerops.yaml` in its root before this works. Zerops takes full repository
+The repo needs a valid `zerops.yaml` in its root before this works. If the `setup:` name differs
+from the service hostname, enter it in the form. **Push to Branch** can **Trigger once after the
+activation**. Finish with **Activate pipeline trigger**. Zerops takes full repository
 access in order to manage the webhook and pull code, and does not store your source beyond that.
 Disconnect with **Stop automatic build trigger**, which removes the webhook and the integration
 config.
@@ -203,7 +219,13 @@ fires — `zops repo status` reports `authorizationRequired: true`. Authorize on
 every later connection is scriptable.
 
 `[ci skip]` / `[skip ci]` in a commit message (with brackets, case-insensitive) suppresses the
-build. The webhook still fires and shows as delivered in GitHub — it just does nothing.
+build. The webhook still fires and shows as delivered in GitHub — it just does nothing. The same
+holds for any push that does not match the trigger (another branch, a tag failing the regex).
+
+A matching push whose build cannot start (no matching setup, invalid `zerops.yaml`) and a failed
+pipeline both raise a GUI notification and an email to the organization; for a build that cannot
+start, the webhook response (GitHub **Recent Deliveries**) carries the error too. There are no Slack or webhook notifications — for those, deploy from CI with
+`zcli push`, which waits and exits non-zero on failure (not with `--no-wait`).
 
 Organization repositories may need Zerops granted access separately in the GitHub application
 settings.
@@ -237,12 +259,16 @@ deploy:
   stage: deploy
   image: ubuntu:latest
   script:
-    - apt-get update && apt-get install -y curl
+    - apt-get update && apt-get install -y curl git
     - curl -L https://zerops.io/zcli/install.sh | sh
-    - zcli login $ZEROPS_TOKEN
-    - zcli push --project-id $ZEROPS_PROJECT_ID --service-id $ZEROPS_SERVICE_ID
+    - export PATH="$HOME/.local/bin:$PATH"
+    - zcli push --service-id "$ZEROPS_SERVICE_ID"
   only: [main]
 ```
+
+`zcli` logs in from the `ZEROPS_TOKEN` variable by itself (store it masked). The installer puts it in
+`$HOME/.local/bin`, which is not on `PATH` in `ubuntu:latest`, and it needs `git` unless you pass
+`--no-git`.
 
 ### Any CI
 
@@ -275,9 +301,9 @@ are yours.
    `--message-type WEBSERVER`, where the 502 evidence actually lives.
 3. **Runtime-prepare log** — in the pipeline detail, when a custom runtime image is used.
 4. **Debug mode** — the supported way to inspect a failing build. GUI → service → *Pipelines &
-   CI/CD settings* → set the build phase to **On command fail**, re-run, then connect to the paused
+   CI / CD settings* → set the build phase to **On command fail**, re-run, then connect to the paused
    container and look around; drive it with `zsc debug continue|success|fail`. Remember the paused
-   time counts against the 60-minute limit, and disable it afterwards. See
+   time counts against the 4-hour limit, and disable it afterwards. See
    [`cli.md`](cli.md#zsc-debug-continuesuccessfail).
 
 Common causes:

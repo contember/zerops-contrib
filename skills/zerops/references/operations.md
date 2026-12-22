@@ -29,12 +29,12 @@ firewall.
 
 | | Lightweight | Serious |
 |---|---|---|
-| Infrastructure | single container | multi-container, highly available |
+| Infrastructure | single container | multi-container, highly available balancers (services need their own HA) |
 | Build time included | 15 hours | 150 hours |
 | Backup space | 5 GB | 25 GB |
 | Egress | 100 GB | 3 TB |
 | Failover | limited | comprehensive |
-| Platform maintenance of the core's server | **whole project unreachable from the internet**, services on other servers included | stays reachable |
+| Platform maintenance of the core's server | **whole project unreachable from the internet**, services on other servers included; logs, web terminal and the private network between services are down too | stays reachable |
 | SSL, certificates, balancer, IPv6 | yes | yes |
 
 `corePackage: LIGHT` (default) or `SERIOUS` in the import YAML.
@@ -77,9 +77,13 @@ at start — raise it for heavy initialization.
 
 - `minFreeCpuCores` — 0.0–1.0, default 0.1. DEDICATED only. Scale up when free capacity on a single
   core drops below this.
-- `minFreeCpuPercent` — 0–100, default 0 (disabled). Total free capacity across all cores.
+- `minFreeCpuPercent` — 0–100, default 0 (disabled). DEDICATED only. Total free capacity across all
+  cores.
 - `minFreeRamGB` — default 0.0625 (64 MB).
 - `minFreeRamPercent` — default 0 (disabled).
+
+SHARED CPU scales too, without thresholds: when a shared core is busy, Zerops adds CPU to the
+containers using most of it, up to the service's maximum.
 
 RAM uses **two independent thresholds and the one yielding more free memory wins**. With 12 GB
 granted, `minFreeRamGB: 0.5` (500 MB) and `minFreeRamPercent: 5` (600 MB) → the 600 MB threshold
@@ -96,7 +100,12 @@ applies, and it grows automatically as RAM grows.
 | RAM | 0.125 GB | 48 GB |
 | Disk | 1 GB | 250 GB |
 
-PostgreSQL and MariaDB raise the RAM minimum to 0.25 GB.
+PostgreSQL and MariaDB raise the RAM minimum to 0.25 GB. A runtime container *starts* with at least
+0.25 GB (or the maximum, if lower) and scales down to the minimum afterwards.
+
+These maxima are the paid tier. Before its first top-up (promo credit does not count) an
+organization is on the free tier: 3 cores, 6 GB RAM, 100 GB disk, 3 containers per service, no
+DEDICATED CPU, 2 projects, 20 services per project.
 
 | | CPU | RAM | Disk |
 |---|---|---|---|
@@ -121,7 +130,9 @@ handle gradual growth, not sub-10-second spikes. Services running pre-built arti
 
 ### Disabling autoscaling
 
-Set min = max for the resource: `minRam: 2, maxRam: 2`.
+Set min = max for the resource: `minRam: 2, maxRam: 2`. Not with a low RAM value: activating a new
+version needs extra memory briefly, and a deploy then fails with `signal: killed` (runtime log:
+`OOM Alert: … memory limit exceeded`). Keep the minimum low and raise the maximum.
 
 ### Presets
 
@@ -130,7 +141,7 @@ Fields for a `services:` entry in the import YAML:
 ```yaml
 services:
   - hostname: app
-    type: nodejs@22
+    type: alpine/nodejs@22
     # Development — cheapest
     minContainers: 1
     maxContainers: 1
@@ -200,14 +211,15 @@ state that matters. Otherwise scaling silently breaks behavior.
 
 Managed services scale by the `:single` / `:ha` type variant only, immutable after creation.
 `:single` is unavailable during platform maintenance of its server; `:ha` stays available with a
-short failover. HA containers are placed on different physical machines when capacity allows. HA
+short failover. HA containers are placed on different physical machines in nearly all cases. HA
 recovery disconnects the failed container, creates a replacement on different hardware, syncs data
 from healthy copies, and removes the failed one. PostgreSQL HA also exposes read replicas on 5433.
 
 ### Moving a managed database to HA
 
 `:single` → `:ha` is a **new service**, not an edit, and hostnames are unique within a project — so
-this is a data migration, not a toggle. Do not start by deleting anything.
+this is a data migration, not a toggle. Do not start by deleting anything. A major-version upgrade
+of a managed service takes the same path — there is no in-place upgrade.
 
 1. **Back up, then protect the tag in the GUI.** `zsc backup-create db` from any container creates
    it; tagging is not available headlessly, so add `protected` in **Backups List & Configuration**
@@ -243,16 +255,17 @@ stop/start; they are lost on deploy and on container replacement (scale-up/down,
 
 ## Object storage
 
-S3-compatible (MinIO). One bucket per service, auto-named, immutable. Configuration and generated
+S3-compatible. One bucket per service, auto-named, immutable. Configuration and generated
 variables in [`service-catalog.md`](service-catalog.md#object-storage). Key points:
 
 - **Path-style addressing is mandatory** — `AWS_USE_PATH_STYLE_ENDPOINT: "true"` or the SDK's
   equivalent.
 - Use `${storage_apiUrl}` (full `https://`) as the endpoint. Never `http://`.
-- Region is required by SDKs, ignored by MinIO — use `us-east-1`.
+- Region is required by SDKs — use `us-east-1`, not the service's `location` variable (`prg1`).
 - Runs on infrastructure separate from the rest of the project; reachable from Zerops and from the
   internet.
-- **Not covered by Zerops backups.**
+- **Not covered by Zerops backups**, no copy elsewhere, and object versioning is off — a deleted or
+  overwritten file cannot be restored. Copy buckets out yourself (`rclone` or another S3 tool).
 
 ## Local storage
 
@@ -346,6 +359,7 @@ cron (see [`cli.md`](cli.md#zsc-object-storage)).
 ### Schedule, tags, retention
 
 Schedules: none / daily (default) / weekly / monthly / custom CRON (`min hour dom mon dow`).
+Every backup is a full backup; a large database backed up often belongs on `:ha`.
 
 Tags drive retention:
 
@@ -366,7 +380,9 @@ Backups of a **deleted** service are still reachable at project level during the
 `GET /project/{id}/backup` lists them, `POST /project/{id}/backup/download-url/{serviceStackId}/{date}`
 downloads one, `DELETE /project/{id}/backup/{serviceStackId}/{date}` removes it (via `zops api`).
 
-Backups are encrypted end-to-end with a per-project X25519 key and decrypted only on download.
+Backups are encrypted end-to-end with a per-project X25519 key, stored in the project's datacenter
+and decrypted only on download — so a downloaded backup restores into any service of the same type,
+in another project too (e.g. seeding a preview environment). There is no built-in copy action.
 After a service or project is deleted, backups survive a **7-day grace period** — then the key is
 destroyed and the data is unrecoverable.
 
@@ -418,8 +434,15 @@ maintenance of its container is skipped and runs at the next scheduled time.
 Three log types: **build**, **runtime prepare**, and **runtime/database** (stdout/stderr).
 
 Each project keeps its logs in its own **VictoriaLogs** instance (since May 2026; Vector ingests,
-syslog-ng forwards). The GUI's project log view embeds the VictoriaLogs UI, and the same instance
-answers **LogsQL** over HTTP. The reference docs mention neither; only the announcement does.
+syslog-ng forwards). The GUI's project **Logs browser** embeds the VictoriaLogs UI, and the same
+instance answers **LogsQL** over HTTP. The reference docs mention the UI; only the announcement
+mentions the HTTP API.
+
+Retention is fixed: up to 1 year or 1 GiB per project, oldest deleted first — forward logs to keep
+more. Secret values of 4+ characters are replaced with `[REDACTED]` before storage (exact matches
+only; an encoded secret stays visible). Timestamps are UTC. `zcli service log` returns at most
+1000 lines. The balancer's HTTP access log (client IP, URL with query, referrer, user agent) cannot
+be turned off or anonymized.
 
 ```sh
 zops logs api --since 1h --severity ERROR
@@ -508,8 +531,9 @@ then restart the service. Traces appear in Kibana under *Applications → Traces
 
 ## Platform maintenance
 
-Zerops restarts or moves containers for server maintenance (security updates are the most frequent reason) about
-once a month per region, at any time of day, **unannounced**. A container is down 3–10 minutes.
+Zerops restarts or moves containers for server maintenance (security updates are the most frequent
+reason) on no fixed schedule — weekly in a region when many kernel security fixes land — at any time of day,
+**unannounced**. A container is down 3–10 minutes.
 
 - **Kept:** disk data, deployed version, env vars, hostname, IPs. **Lost:** memory, open
   connections, in-flight requests and jobs — the app must start cleanly and clients must retry.
@@ -519,7 +543,9 @@ once a month per region, at any time of day, **unannounced**. A container is dow
 - **Unaffected:** object storage. A Zerops Box workspace is down (its sandboxes are parked first).
 - **HA setup** (Serious Core, `:ha` on every managed service, `minContainers: 2+` on every runtime,
   no Local storage volume) stays available with a short failover: connections drop and DB writes can
-  fail for a few seconds.
+  fail for a few seconds. Without HA, expect several minutes or more.
+- **Server failure:** HA keeps serving the same way. A `:single` database whose server cannot be
+  repaired loses everything written since its last backup.
 - **Diagnosing a past outage:** the GUI shows a *Hardware maintenance* badge during it;
   `status.zerops.io` (UTC, RSS only) logs maintenance per region, never per service. No uptime
   guarantee; maintenance downtime gives no compensation claim. Contact support when an HA setup was
@@ -539,9 +565,15 @@ once a month per region, at any time of day, **unannounced**. A container is dow
 **Application services**
 
 - `minContainers: 2+` for throughput, crash tolerance and availability during platform
-  maintenance. (Rolling deploys are already zero-downtime at any count — don't conflate the two.)
-- `deploy.readinessCheck` **and** `run.healthCheck` configured.
-- `cpuMode: DEDICATED`.
+  maintenance. (Rolling deploys are already zero-downtime at any count unless `temporaryShutdown`
+  is on — don't conflate the two.)
+- `deploy.readinessCheck` **and** `run.healthCheck` configured. Point the health check at an
+  endpoint that does not depend on other services — a DB-dependent one restarts every container
+  when the DB is down. A failing container loses traffic after `disconnectTimeout` (1 min) and is
+  restarted after `failureTimeout` (3 min).
+- The app listens on all interfaces, not `localhost` — see
+  [`networking.md`](networking.md#502-diagnostic-checklist).
+- `cpuMode: DEDICATED` for steady performance.
 - Structured logging, debug mode off.
 - Separate projects for dev / staging / production.
 - Serious Core — the project stays reachable during platform maintenance.
@@ -552,7 +584,7 @@ So is every runtime that mounts a Local storage volume.
 
 **Remove the dev scaffolding**
 
-- Mailpit (`type: alpine@3.20` + `buildFromGit: …/recipe-mailpit`) → a real SMTP provider.
+- Mailpit (`type: alpine@3.24` + `buildFromGit: …/recipe-mailpit`) → a real SMTP provider.
   Non-secret settings in `run.envVariables`, the key as a sensitive `vault` entry in the import
   YAML (`SMTP_PASSWORD: {value: …, sensitive: true}`).
 - Adminer → delete it, or at minimum turn off `enableSubdomainAccess` and reach it over the VPN.
@@ -570,7 +602,7 @@ So is every runtime that mounts a Local storage volume.
 | Symfony | `APP_ENV: prod`, trusted proxies as above, Monolog `SyslogHandler` |
 | Django | `DEBUG: "false"`, `ALLOWED_HOSTS: .zerops.app,your-domain.com`, `CSRF_TRUSTED_ORIGINS`, `collectstatic` |
 | Node.js | `NODE_ENV: production`, `HOST: 0.0.0.0`, health endpoint |
-| Spring | `server.address: 0.0.0.0` (**required** — the default binds localhost), Actuator health, `-Xmx` matching the container |
+| Spring | listens on all interfaces by default — never set `server.address: localhost`; Actuator health, `-Xmx` matching the container |
 | Phoenix | `PHX_SERVER: "true"`, `SECRET_KEY_BASE` from the preprocessor, `PHX_HOST` set to the domain |
 
 **Recurring mistakes**
@@ -599,9 +631,12 @@ dedicated IPv4 are **monthly subscriptions charged in advance**, renewing on the
 - Releasing an IPv4 (`zops project ipv4 release`, GUI **Add-ons**) falls back to the shared
   IPv4 at once; the paid period stays with the organization for any project to reuse. One dedicated
   IPv4 per project; the fee is never refunded.
+- A project left stopped for non-payment can be deleted with its data (Terms 10.2).
 - Turn on automatic top-ups so production never hits the stop path.
 
 **Project transfer** to another organization is not self-service — Zerops support performs it.
+Email `support@zerops.io` with the project ID and the target organization ID; you must be an Owner
+of both organizations.
 The project moves with no downtime, restarts or address changes and stays in its location; its
 subscriptions (core, dedicated IPv4) move with it, the current paid period included, unrefunded to
 the old organization. Usage is billed to the new organization from the transfer onwards. After it:

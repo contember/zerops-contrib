@@ -19,9 +19,9 @@ environment variables.
 ## Two different version strings
 
 - **`type:` in import YAML** — provisions the service. Includes the deployment variant:
-  `postgresql:ha@18`, `seaweedfs:ha@3.85`, `php-nginx@8.4`.
-- **`base:` in `zerops.yaml`** — selects the build/run toolchain: `nodejs@22`, `php@8.4`
-  (build) vs `php-nginx@8.4` (run).
+  `postgresql:ha@18`, `seaweedfs:ha@3.85`, `alpine/php-nginx@8.4`.
+- **`base:` in `zerops.yaml`** — selects the build/run toolchain: `alpine/nodejs@22`,
+  `alpine/php@8.4` (build) vs `alpine/php-nginx@8.4` (run).
 
 They overlap but are not the same list. Managed services have no `base:`; you never write a
 `zerops.yaml` for a database.
@@ -37,27 +37,27 @@ the same underlying version.
 | MySQL compatibility | MariaDB | MaxScale routing, async replication |
 | Analytics / OLAP | ClickHouse | Columnar, ReplicatedMergeTree |
 | Cache / sessions | **Valkey** | Redis-compatible, active development. KeyDB is effectively deprecated |
-| Messaging | **NATS** | Simple, fast; JetStream when durability is needed |
+| Messaging | **NATS** | Simple, fast; JetStream when durability is needed. No RabbitMQ — NATS has no AMQP, swap the client |
 | Event streaming at scale | Kafka | SASL, 3-broker HA, unlimited retention, strong ordering |
 | Full-text search | **Meilisearch** | Instant setup, typo-tolerant, frontend-safe keys. Single node only |
 | Advanced / HA search | Elasticsearch | Multi-node, plugins, JVM tuning |
 | Autocomplete with HA | Typesense | 3-node Raft, CORS built in |
-| Vector / similarity | Qdrant | HTTP + gRPC, cluster replication, internal-only |
-| Uploads, media, backups — files that outlive a deploy | **Object storage** (S3/MinIO) | Container disk is replaced on deploy. Not covered by Zerops backups |
+| Vector / similarity | Qdrant | HTTP + gRPC, cluster replication, internal-only. For simple search over data already in PostgreSQL, its full-text search or `pgvector` needs no extra service |
+| Uploads, media, backups — files that outlive a deploy | **Object storage** (S3-compatible) | Container disk is replaced on deploy. Not covered by Zerops backups |
 | A real filesystem: SQLite, Prometheus, Gitea, certs shared between services | **Local storage** | Single-kernel POSIX — locking, mmap, inotify correct across containers. Not HA; pins every connected service to one machine |
 | HA network filesystem shared between services | SeaweedFS | You mount it yourself (`weed mount`). Per-mount locks — **never a database on it** |
 | Shared POSIX filesystem | ~~Shared storage~~ | **Deprecated** — every one was converted to SeaweedFS; see [SeaweedFS](#seaweedfs) |
-| Static site | `static` | Build on `nodejs@latest`, run on `static` |
+| Static site | `static` | Build on `alpine/nodejs@latest`, run on `alpine/static` |
 | Reverse proxy / custom webserver | `nginx` | |
-| Pre-built container image | `docker` | Runs in a **VM**; no autoscaling; needs `--network=host` |
+| Pre-built container image | `docker` | Runs in a **VM**; no autoscaling, disk only grows; needs `--network=host`; pin an image tag — a new `:latest` is not pulled on later deploys |
 | Plain Linux box | `alpine` / `ubuntu` | Full autoscaling, same as runtimes |
-| Sandboxes for AI agents | Box Workspace (`zbox@1`) | One VM hosting Firecracker microVMs; managed via `zbox`, not `zerops.yaml`. See [`zbox.md`](zbox.md) |
+| Sandboxes for AI agents | Box Workspace (`ubuntu/zbox@1`) | One VM hosting Firecracker microVMs; managed via `zbox`, not `zerops.yaml`. See [`zbox.md`](zbox.md) |
 | Pool of containers or VMs your code creates, leases, `exec`s into and removes (CI jobs, per-task workspaces) | Swarm (`swarm@1` / `swarm-vm@1`) | Synchronous HTTP API inside the project, no Zerops API round trip. **Not Docker Swarm.** See [Swarm](#swarm--pools-of-containers-you-drive-over-http) |
 
 ### Runtime base OS
 
 Prefer **Alpine**. Switch to Ubuntu (26.04 LTS; 24.04 and 22.04 also available) only for glibc
-needs: CGO-enabled Go, glibc-built Python C-extension wheels, or **Deno** (Ubuntu image only).
+needs: CGO-enabled Go, glibc-built Python C-extension wheels, or **Deno 2.9** (Alpine has only 2.7).
 Needing a package is *not* a reason — both install packages (`sudo apk add` / `sudo apt-get install`).
 
 **The OS is part of the base identifier — always write it**: `alpine/<tech>@<ver>` or
@@ -148,9 +148,7 @@ auto-injected. Examples below assume the service hostname `db` / `storage`.
 | `connectionStringReplicas` | `…@${hostname}:5433` (HA only) |
 
 - **`connectionString` does NOT include the database path** — verified live on `postgresql:single@18`
-  it is exactly `postgresql://db:<password>@db:5432`, no trailing `/db`. (Upstream is contested: the
-  PostgreSQL reference page shows it with the path, the newer guide without — the guide is right.)
-  So append `/${db_dbName}` yourself if your driver needs the database in the URL; appending when the
+  it is exactly `postgresql://db:<password>@db:5432`, no trailing `/db`. So append `/${db_dbName}` yourself if your driver needs the database in the URL; appending when the
   value already had it would give `…/db/db`, but it does not. From a sibling service the database
   name is `${db_dbName}`, never a bare `${dbName}` (which would not resolve). If unsure on another
   version, read it: `zcli project env --service db | grep connectionString`.
@@ -159,7 +157,8 @@ auto-injected. Examples below assume the service hostname `db` / `storage`.
 - `6432` **requires** TLS (`sslmode=require` is enough; `verify-full` needs the Zerops CA). Prefer
   it for high connection churn (PHP-FPM, serverless). Transaction pooling means session-scoped
   features (session `SET`, cross-statement advisory locks, `LISTEN`/`NOTIFY`) misbehave — use
-  `5432` for those.
+  `5432` for those. A role you create (or re-password) with SQL works on `6432` only after
+  pgBouncer's role list refreshes — within ~10 s, or at once after a **Reload** of the service.
 - Zerops uses the `postgresql://` scheme. If your library demands `postgres://`, create your own
   variable.
 - A system user `zps` exists for maintenance — do not delete it or change its privileges.
@@ -169,13 +168,15 @@ auto-injected. Examples below assume the service hostname `db` / `storage`.
   their passwords. Open connections stay open (in HA one through `6432` can be closed); new logins
   fail until the variables hold the new values, and on `6432` in HA the old password keeps working
   a moment longer. `user` and `superUser` must name **two different existing roles**, otherwise the
-  rotation fails or leaves `password` broken. See
+  rotation fails or leaves `password` broken. Rotation also repairs a hand-edited `password` /
+  `superUserPassword` variable, but only while the service is running and healthy. See
   [`env-variables.md`](env-variables.md#rotating-a-credential).
 - **`max_connections` follows RAM and cannot be overridden**: 50 per GiB (20–500) for OLTP and
   WriteHeavy profiles, 25 per GiB (10–200) for OLAP, counted in memory steps (7 GB RAM still gets
-  the 4 GiB limit of 200). 3 are reserved for superusers and Zerops uses up to 4 more. pgBouncer
+  the 4 GiB limit of 200). 3 are reserved for superusers. pgBouncer
   (`6432`) accepts `20 × (max_connections − 4)` clients (≥ 100) but pools into at most
-  `2 × vCPU + 1` server connections per user/database pair; excess transactions queue. Out of
+  `2 × vCPU + 1` server connections per user/database pair, and per database at most a third of
+  `max_connections`; excess transactions queue. Out of
   connections → use `6432`, or raise minimum RAM to the next step.
 - HA: limits are per node; `5433` balances across both replicas. The two proxies each run a
   pgBouncer with the full client limit into the same primary, and close connections on
@@ -216,6 +217,8 @@ Username is always `default`. **Auth is mandatory** — a bare `redis://<hostnam
   `:ha`: HAProxy closes any connection with no data in either direction for 5 minutes, subscribers
   and blocking reads included; HA services created before that limit use 60 s until their next
   restart. Send an application-level `PING` well under the limit — TCP keep-alive does not count.
+- **Not a job queue**: the default `maxmemory-policy` is `allkeys-lru`, so queued jobs can be
+  evicted when memory fills. Use NATS/Kafka, or set `noeviction` and leave headroom.
 - **Rotate secrets** (Access details) changes only the `default` user's `password`; connection
   strings follow. It needs a moment of extra RAM — make sure the service's maximum RAM is above
   current usage, or it can freeze for seconds (in HA, possibly fail over). Services created before
@@ -249,12 +252,12 @@ run:
     AWS_USE_PATH_STYLE_ENDPOINT: "true"
 ```
 
-- **Path-style addressing is mandatory** (MinIO): `forcePathStyle` / `use_path_style_endpoint` /
+- **Path-style addressing is mandatory**: `forcePathStyle` / `use_path_style_endpoint` /
   `addressing_style: path` / `pathStyleAccessEnabled`, depending on the SDK. Virtual-hosted style
   fails.
 - Never `http://` — the gateway 301-redirects to HTTPS and most SDKs do not follow it. The symptom
   is `UnknownError` or connection refused on the first bucket call.
-- `S3_REGION` is required by SDKs and ignored by MinIO; `us-east-1` is fine.
+- `S3_REGION` is required by SDKs; Zerops accepts `us-east-1`.
 - Public URL format: `{apiUrl}/{bucketName}/path/to/file`.
 
 ### Local storage
@@ -279,7 +282,7 @@ run:
   rename work across containers and services. Still single-writer for SQLite — write from one
   service, mount `readOnly: true` everywhere else.
 - One volume per runtime service; many services may mount the same one. Runtime containers only —
-  **not in build or prepare**. Applied by a deploy: change or drop `volume` and deploy again.
+  **not in build or prepare**, and not in `docker` services. Applied by a deploy: change or drop `volume` and deploy again.
 - Capacity = the service's max disk in `verticalAutoscaling`. The service's own container has the
   volume at `/data` (SSH / web shell). A Local Storage service cannot be deleted while a runtime
   still mounts it.
@@ -339,9 +342,9 @@ real locking, move the data to Local Storage instead.
 | Service | Keys |
 |---|---|
 | Meilisearch | `masterKey` (admin), `defaultSearchKey` (frontend-safe), `defaultAdminKey` (backend) |
-| Typesense | `apiKey` — immutable once generated; data at `/var/lib/typesense` |
+| Typesense | `apiKey` (header `X-Typesense-Api-Key`) — generated, cannot be set to your own value, only rotated; data at `/var/lib/typesense` |
 | Qdrant | `apiKey` (full), `readOnlyApiKey` (search only) |
-| Elasticsearch | `PLUGINS` (comma-separated) and `HEAP_PERCENT` (default 50) — set in the service's `vault` |
+| Elasticsearch | `user` / `password` over HTTP basic auth — `connectionString` has no credentials. `PLUGINS` (comma-separated) and `HEAP_PERCENT` (default 50) — set in the service's `vault` |
 
 ### Administering a database
 
@@ -366,7 +369,7 @@ For a browser-based tool, deploy the Adminer recipe into the project and reach i
 ```yaml
 services:
   - hostname: adminer
-    type: php-apache@8.5
+    type: alpine/php-apache@8.5
     maxContainers: 1
     buildFromGit: https://github.com/zeropsio/recipe-adminer
 ```
@@ -394,7 +397,7 @@ a good `zsc execOnce` key), `ZEROPS_PROMETHEUS_PORT` (metrics port on managed se
 
 `swarm@1` (Ubuntu 26.04 containers) or `swarm-vm@1` (Docker VMs, for an own kernel or running
 Docker). **Zerops Swarm is not Docker Swarm.** Type and hostname are fixed after creation. Compare
-Box Workspace (`zbox@1`, [`zbox.md`](zbox.md)): Swarm containers are ordinary Zerops containers in
+Box Workspace (`ubuntu/zbox@1`, [`zbox.md`](zbox.md)): Swarm containers are ordinary Zerops containers in
 the project, sharing the host kernel unless you pick the VM type.
 
 ```yaml
@@ -420,21 +423,30 @@ changing them restarts the VM.
   them all.
 - **Leases**: `POST /container/acquire` → container + `lease`; pass `?lease=` to `exec` and
   `release`. Set `leaseTtlSeconds`, or a crashed consumer holds its container until an admin forces
-  it. `acquire` errors `containers-preparing` and `all-reserved` are retryable.
+  it. An expired lease returns the container to the pool **as is** (files, background processes)
+  unless the next consumer acquires with `"clean": true`. Send `X-Swarm-Idempotency-Key` (16–255
+  chars, secret) on acquire and fork to retry safely when a response is lost — the same key returns
+  the same container and lease until the lease ends (release, removal, takeover, expiry); after that
+  it reserves another container. `acquire` errors `containers-preparing`, `all-reserved` and
+  `orchestrator-restarting` are retryable.
   `POST /container/run` picks or creates one, runs a command, cleans up.
 - `exec` streams NDJSON (`stdout`/`stderr` base64, final `exit` with `exitCode`; a `reason` means
   something other than the command ended it). One command per container; closing the connection
   cancels it.
 - **Dirty vs clean**: any command dirties a container; only a reset to the primary snapshot
   (`release?reset=true`, acquire with `"clean": true`, or empty-body restore) cleans it. Containers
-  Zerops creates to fill `minContainers` have **no primary snapshot, so resetting them fails** — keep
-  the minimum at 0 and create warm containers with `POST /container` if you rely on resets.
+  Zerops creates to fill `minContainers` have **no primary snapshot**: a reset fails with
+  `no-primary-snapshot`, and once dirty they are skipped by a `clean` acquire — keep the minimum at 0
+  and create warm containers with `POST /container` if you rely on resets.
 - Snapshots: at most 5 per container; **restoring deletes every newer snapshot**.
 - **Image**: deploy a `zerops.yaml` (`setup: <hostname>`) to it; `prepareCommands` build the image,
   `run.start` runs in every pool container if set. A deploy **never touches existing containers** —
   they keep the old image (`current: false`) until `POST /container/rollout`, which cannot run when
   `minContainers == maxContainers` (`pool-fixed-size`). `swarm-vm@1` accepts only VM bases
-  (`docker@26.1`).
+  (`alpine/docker@26.1`).
+- Zerops restarts the orchestrator to update it: for up to 10 minutes non-`GET` calls (except
+  `renew`) get `orchestrator-restarting` (retryable), running commands get ~1 minute and then end
+  with that `reason`; leases survive. Retry refused connections too.
 - SSH from the VPN works; from other services only via `sshIsolation: "vpn service@<name>"` on the
   Swarm service — and SSH ignores leases.
 - Errors: HTTP 400, read `meta[].metadata.reason` and `retryable`.
@@ -445,7 +457,7 @@ Regenerate with `scripts/sync-docs.sh` at the repository root. Everything betwee
 machine-written.
 
 <!-- BEGIN GENERATED: versions -->
-<!-- Generated by scripts/sync-docs.sh from zeropsio/docs@ab7123491300 on 2026-12-17. Do not edit by hand. -->
+<!-- Generated by scripts/sync-docs.sh from zeropsio/docs@be48c6f059b9 on 2026-12-21. Do not edit by hand. -->
 
 ### `base:` for `zerops.yaml`
 

@@ -34,6 +34,9 @@ zerops:
 Multiple setups in one file support monorepos — one entry per service. Which entry is used is
 decided by, in order: `--setup` flag → `zeropsSetup` in import YAML → the service hostname.
 
+The file may be at most 50 KiB (comments do not count, except with `buildFromGit`); a larger one is
+rejected with `build file too large, over 50kB`.
+
 **One push deploys one setup.** `zcli push` targets a single service, so a monorepo needs one push
 per service:
 
@@ -80,11 +83,11 @@ port to declare. A minimal static service is:
 zerops:
   - setup: web
     build:
-      base: nodejs@22
+      base: alpine/nodejs@22
       buildCommands: [npm ci, npm run build]
       deployFiles: dist/~        # note the ~ — see deployFiles below
     run:
-      base: static               # = alpine/static
+      base: alpine/static
 ```
 
 And a PHP service:
@@ -93,18 +96,21 @@ And a PHP service:
 zerops:
   - setup: app
     build:
-      base: php@8.4             # build base differs from run base
+      base: alpine/php@8.4      # build base differs from run base
       buildCommands: [composer install --no-dev]
       deployFiles: [vendor, public, src, composer.json]
       cache: [vendor, composer.lock]
     run:
-      base: php-nginx@8.4
+      base: alpine/php-nginx@8.4
       documentRoot: public      # relative to /var/www — not an absolute path
 ```
 
 ## `setup` and `extends`
 
-- **`setup`** *(string, required)* — hostname of an existing Zerops service.
+- **`setup`** *(string, required)* — the configuration name. By default the setup matching the
+  service hostname is used; any other name must be chosen explicitly (`--setup`, `zeropsSetup`, or
+  the setup field of the GitHub/GitLab integration). No match fails the build with
+  `The setup was not found.`
 - **`extends`** *(string | list, optional)* — inherit from another `setup` in the same file. The
   child is a deep copy of the parent with its own keys applied on top, **recursively, key by key**:
   - **Objects** (`build`, `run`, `deploy`, `healthCheck`, `routing`, …) merge — a child
@@ -120,8 +126,8 @@ zerops:
 ```yaml
 zerops:
   - setup: base
-    build: { base: nodejs@22, buildCommands: [npm ci, npm run build], deployFiles: ./dist }
-    run: { base: nodejs@22, start: npm start, envVariables: { LOG_LEVEL: info, NODE_ENV: development } }
+    build: { base: alpine/nodejs@22, buildCommands: [npm ci, npm run build], deployFiles: ./dist }
+    run: { base: alpine/nodejs@22, start: npm start, envVariables: { LOG_LEVEL: info, NODE_ENV: development } }
   - setup: prod
     extends: base
     build: { buildCommands: [npm ci, npm run build -- --mode=production] }  # list replaced; deployFiles inherited
@@ -132,11 +138,11 @@ zerops:
 
 | Key | Type | Notes |
 |---|---|---|
-| `base` | string \| list | **Required.** Build technology, e.g. `nodejs@22`. The OS is part of the value: `ubuntu/nodejs@22`, `alpine/nodejs@22`; bare means Alpine. A list installs several. |
+| `base` | string \| list | **Required.** Build technology, e.g. `alpine/nodejs@22`. The OS is part of the value: `ubuntu/nodejs@22`, `alpine/nodejs@22`; bare means Alpine. Write one technology; add others with `sudo zsc install alpine/python@3.12` in `prepareCommands` (a list still validates). |
 | `os` | enum | **Deprecated** — put the OS prefix into `base` instead. |
 | `prepareCommands` | list | Install extra tooling into the build image. Cached; runs in `/home/zerops`. |
 | `buildCommands` | list | Compile/bundle. Runs in `/build/source`. |
-| `deployFiles` | string \| list | **Required.** What lands in `/var/www` at runtime. |
+| `deployFiles` | string \| list | **Required.** What lands in `/var/www` at runtime. A listed path that does not exist fails the build. |
 | `cache` | string \| list \| bool | Paths preserved between builds, relative to `/build/source`. |
 | `addToRunPrepare` | list | Files copied from build into the runtime-prepare container. |
 | `envVariables` | map | Build-time variables only. |
@@ -205,21 +211,23 @@ and verify they arrived (`ls /var/www` over SSH or the web terminal).
 ### `cache`
 
 - `cache: node_modules` or `cache: [node_modules, .next]` — path-specific, recommended.
-- `cache: true` — preserves the whole build container state (needed when the package manager
-  installs outside `/build/source`: Go modules, pip, Maven `.m2`, NuGet).
-- `cache: false` — only disables caching *within* `/build/source`; global caches persist anyway.
+- `cache: true` — keeps the build container, i.e. everything **outside** `/build/source` (needed
+  when the package manager installs there: Go modules, pip, Maven `.m2`, NuGet). It does **not**
+  keep `node_modules` or `vendor` — list those as paths. Listed paths keep the container too.
+- `cache: false` — same as omitting `cache`. With `build.prepareCommands` the container (and global
+  caches) is still kept; only without them is nothing cached.
 
 Restore is **no-clobber — repository files win** over cached files of the same path.
 
-Changing `build.base` (OS prefix included), `build.prepareCommands` or `build.cache` invalidates **both**
-cache layers (base + build). See `pipeline.md`.
+Changing `build.base` (OS prefix included) or `build.prepareCommands` invalidates the **whole**
+cache, container and cached paths alike. See `pipeline.md`.
 
 ## `deploy`
 
 | Key | Type | Default | Notes |
 |---|---|---|---|
 | `temporaryShutdown` | bool | `false` | `false` = new containers start before old are removed (zero downtime). `true` = old stop first (downtime); use only when two versions cannot coexist. Covers deploys only, not platform maintenance. |
-| `readinessCheck` | object | — | Gates traffic to a new container during deploy. See below. |
+| `readinessCheck` | object | — | Gates traffic to a container after each start (deploy or restart). See below. |
 
 ## `run`
 
@@ -256,15 +264,20 @@ migration command races across replicas. Gate anything that must happen once per
 ```yaml
 run:
   initCommands:
-    - zsc execOnce ${ZEROPS_appVersionId} -- npm run db:migrate
+    - zsc exec-once ${ZEROPS_appVersionId}-migrate -- npm run db:migrate
 ```
 
-`zsc execOnce <key> -- <cmd>` runs the command on exactly one container of the service and makes the
+`zsc exec-once <key> -- <cmd>` (alias `execOnce`) runs the command on exactly one container of the service and makes the
 others wait for its result. See `cli.md`.
 
 A non-zero exit from `initCommands` aborts the deploy: the appVersion goes to `DEPLOY_FAILED`,
 is never activated, and the previous version keeps serving. The *service* status still reads
 `ACTIVE` — diagnose via `appVersion.status` and a null `activationDate`, not service status.
+
+"Every start" includes a restart after a failed health check and a platform-maintenance restart. A
+failing init command then fails that start, and the container stays failed even after the cause
+(e.g. a database outage) is gone. Key `exec-once` by `${ZEROPS_appVersionId}` so a restart of the same
+version skips it, and make anything that must run on every start tolerate failure (`|| true`).
 
 Do not put application code in the runtime-prepare image; deploy files arrive separately.
 Local Storage volumes and start commands (e.g. a SeaweedFS mount) are not available during the
@@ -328,6 +341,10 @@ Only `command` is required per entry. `name` labels the process in logs, `workin
 `/var/www`, and `user` (default `zerops`) runs the command and its `initCommands` as another system
 user — which must already exist, so create it in `run.prepareCommands`.
 
+`start` launches first, then `startCommands` in list order, without waiting for readiness between
+them. On stop (deploy, scale-down, restart, reload, delete) every process gets `SIGTERM` at once and
+is killed after **5 seconds** — handle `SIGTERM`, and make longer work safe to rerun.
+
 For a service with no natural foreground process (a container you only SSH into, or a worker
 started elsewhere), use `start: zsc noop --silent` to keep the container alive.
 
@@ -337,9 +354,9 @@ Two different mechanisms, routinely confused.
 
 | | `deploy.readinessCheck` | `run.healthCheck` |
 |---|---|---|
-| Runs | **Only during a deploy** | **Continuously while live** |
+| Runs | **Once after every container start** — deploy **and** restart | **Continuously while live** |
 | Purpose | Gate traffic to the new container | Pull a degraded container from the balancer |
-| On failure | Deploy fails, old version keeps serving | Container disconnected → restarted → reconnected on recovery |
+| On failure | The start fails; on a deploy the old version keeps serving | Container disconnected → restarted → reconnected on recovery |
 
 Both accept `httpGet` **or** `exec` — never both in the same block.
 
@@ -357,12 +374,16 @@ run:
     disconnectTimeout: 30s  # before removal from the load balancer
     recoveryTimeout: 30s    # of success before traffic returns
     execPeriod: 10s         # between attempts
+    restart: container      # container (default) | service — restart only the start commands
 ```
 
 **Every timeout here is a Go duration and must carry a unit.** A bare integer is
 rejected by validation — `cannot unmarshal !!int \`60\` into time.Duration` —
 and `zops validate -S <svc> --verbose` is the only place that message is visible.
-Verified live on `bun@1.3.9`.
+Verified live on `bun@1.3.9`. Health-check durations must be between `10s` and `1h`.
+
+Point both checks at an endpoint that does **not** depend on the database: a restart cannot fix a
+database outage, and every container fails at once — readiness then also fails each restart.
 
 - **`httpGet`** — GET to `localhost:{port}{path}` from inside the container. Success = HTTP `2xx`
   (follows `3xx`). 5-second per-request timeout. `host` sets a Host header; `scheme: https` only if
@@ -380,9 +401,9 @@ run:
 ```
 
 When readiness never passes: after `failureTimeout` the container is deleted and **the deploy
-fails** — the previously active appVersion keeps serving. (The older `features/pipeline` page
-describes a recreate-and-retry loop instead; the newer guide is authoritative and is what this
-skill follows.) Set `failureTimeout`/`retryPeriod` explicitly — do not rely on schema defaults.
+fails** — the previously active appVersion keeps serving. (The `features/pipeline` page still
+describes a recreate-and-retry loop instead; the specification says the start fails, and this skill
+follows that.) Defaults are `failureTimeout: 5m`, `retryPeriod: 10s`; set them explicitly anyway.
 
 Production services should use **both**. Dev services driven interactively should use neither
 (a health check restarts the container mid-iteration).
@@ -400,8 +421,10 @@ run:
 
 - `command` — **required**, any shell command; full env var access.
 - `timing` — **required**, standard 5-field cron (`min hour dom mon dow`). Minimum granularity 1 minute.
-- `allContainers` — **required by the schema.** `false` runs on one container (correct for DB jobs),
-  `true` on all (cache clearing, log rotation).
+  Lists, ranges and steps after `*` or a range (`*/6`, `0-23/6`) work; a step after a single value
+  (`0/6`) is rejected. `@hourly`, `@daily`, `@reboot` etc. replace the five fields.
+- `allContainers` — optional, default `false`: runs on one container (correct for DB jobs); `true`
+  on all (cache clearing, log rotation).
 - `workingDir` — optional, defaults to `/var/www`.
 
 `zsc crontab list` / `zsc crontab run` inspect and trigger these from inside a container.
@@ -442,7 +465,7 @@ redirect; for one domain serving frontend and API use L7 balancer routing or the
 
 ```yaml
 run:
-  base: static
+  base: alpine/static
   routing:
     root: dist                 # relative to /var/www; the static equivalent of documentRoot
     cors: "'*' always"
@@ -506,7 +529,7 @@ run:
 
 ```yaml
 run:
-  base: php-nginx@8.4
+  base: alpine/php-nginx@8.4
   envVariables:
     PHP_INI_upload_max_filesize: 10M
     PHP_INI_post_max_size: 12M
@@ -543,17 +566,17 @@ All three must allow the size, and PHP is usually not the one blocking:
 
 ### Extensions
 
-Build and runtime are separate containers with separate images. The build base (`php@X`) is
+Build and runtime are separate containers with separate images. The build base (`alpine/php@X`) is
 Alpine-minimal; the runtime bases bundle more, but not everything. Install with a version prefix
 matching PHP major+minor, under `sudo` (containers run as the `zerops` user):
 
 ```yaml
 build:
-  base: php@8.4
+  base: alpine/php@8.4
   prepareCommands:
     - sudo apk add --no-cache php84-pcntl php84-posix
 run:
-  base: php-nginx@8.4
+  base: alpine/php-nginx@8.4
   prepareCommands:
     - sudo apk add --no-cache php84-pcntl php84-posix
 ```
@@ -578,7 +601,8 @@ runtime crash. Commonly missing from the build base: `ext-pcntl`, `ext-posix` (L
 
 ## Gotchas
 
-1. `run` is required; `build` and `deploy` are optional (a service can be deploy-only).
+1. `run` is required; `build` and `deploy` are optional (a service can be deploy-only). With no
+   `build` section the whole source directory is deployed.
 2. There is **no `mount` key in `zerops.yaml`.** Storage is attached one of two ways:
    - **Local Storage** — `run.volume` (above).
    - **SeaweedFS** (what every former shared-storage service became) — mounted by the service
@@ -595,8 +619,9 @@ runtime crash. Commonly missing from the build base: `ext-pcntl`, `ext-posix` (L
    mount, no warning.** More broadly, **unknown keys under `run` are not rejected** (a bogus
    `thisKeyDoesNotExist: true` also deploys clean), so a typo'd key never announces itself. Rely on
    schema validation in the editor, not on the deploy to catch it.
-3. PHP uses different build and run bases: build `php@8.4`, run `php-nginx@8.4` or `php-apache@8.4`.
-4. Deno has no Alpine build — use `ubuntu/deno@X` in both `build.base` and `run.base`.
+3. PHP uses different build and run bases: build `alpine/php@8.4`, run `alpine/php-nginx@8.4` or
+   `alpine/php-apache@8.4`.
+4. Alpine has only Deno 2.7 — for 2.9 use `ubuntu/deno@2.9` in both `build.base` and `run.base`.
 
 Variable timing (`run.envVariables` ⇒ redeploy, secrets ⇒ restart) and the
 `userDataDuplicateKey` collision are in [`env-variables.md`](env-variables.md#when-changes-take-effect).
