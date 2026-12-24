@@ -149,8 +149,9 @@ declaration of state, and it drifts from the first GUI change onwards.
 |---|---|
 | **creates** | services in the file that do not exist — one import call, so the platform still expands `<@generateRandomString(…)>` |
 | **converges** | `minContainers`/`maxContainers`, `verticalAutoscaling`, `enableSubdomainAccess`, `objectStorageSize` |
-| **creates** | declared `envSecrets` keys that are missing; `vault` and `dotEnv*` keys are not read |
-| **reports** | everything else: a changed `type`, services nobody declared |
+| **creates** | declared secrets that are missing on an existing service: `vault` entries with `sensitive: true`, every `dotEnvSecrets` key, `envSecrets` |
+| **reports** | everything else: a changed `type`, services nobody declared, a missing secret it cannot store as declared (`drift:secret`) |
+| **does not look at** | plain variables of an existing service (`vault` without `sensitive`, `dotEnvVariables`, `envVariables`) and all of `project.vault` |
 
 Deliberate limits, because the alternative is worse than drift:
 
@@ -158,6 +159,16 @@ Deliberate limits, because the alternative is worse than drift:
 - **An existing secret is never overwritten**, so re-applying a file with generated secrets does not
   rotate a session secret or a database password out from under a running app. Change one with
   `zops env set … --restart`.
+- **A generated secret is not added to an existing service.** The platform documents expansion of
+  `<@generateRandomString(…)>` only for an import, not for the call that creates one variable, which
+  would store the expression itself as the secret. Such a missing key is reported as `drift:secret`;
+  set it with `zops env set KEY - <service> --sensitive`. The same goes for a value with `\`, `<`,
+  `>` or `|` in a file with `#yamlPreprocessor=on`, an unquoted number, a `dotEnvSecrets` value with
+  quotes, a comment or outer spaces, and a key declared twice with different values. A
+  `dotEnvSecrets` block with a line that is not `KEY=value` is reported and not checked.
+- **`zops apply` in zops 0.4.3 and older** read only `envSecrets`, stored `<@…>` as literal text and
+  sent the sensitive flag under a name the API does not have, so the keys it added are plain
+  variables by the API's default. Check `SENSITIVE` in `zops env list`.
 - **A blocked action does not abandon the rest.** Some fields are only settable in a particular
   order — a subdomain needs a deployed HTTP port — so failures are collected and reported, and the
   command exits 8 with the rest applied. Re-run once the blocker clears.

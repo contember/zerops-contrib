@@ -13,15 +13,20 @@
  * variant, a service nobody declared — is *reported*, never silently ignored
  * and never destroyed. Nothing here deletes anything.
  *
- * Secrets are create-only on purpose. Re-applying a file whose `envSecrets`
- * generate random values must not rotate the session secret or the database
- * password out from under a running app, so an existing key is left alone.
+ * Secrets (sensitive `vault` entries, `dotEnvSecrets`, `envSecrets`) are
+ * create-only on purpose. Re-applying a file that generates random values must
+ * not rotate the session secret or the database password out from under a
+ * running app, so an existing key is left alone. A missing key whose value only
+ * an import would expand is reported: `CreateUserData` is not documented to
+ * expand it, and the literal expression would become the secret. Plain
+ * variables and `project.vault` are not reconciled.
  */
 import { readFile } from "node:fs/promises";
 import type { CommandSpec } from "../lib/spec.ts";
 import type { Context, ServiceSummary } from "../lib/context.ts";
 import { settleProcess } from "../lib/process.ts";
 import { EXIT, ZopsError, usage } from "../lib/errors.ts";
+import { declaredSecrets, type DeclaredSecrets } from "../lib/declared-secrets.ts";
 import {
   autoscalingBody,
   checkLimits,
@@ -40,7 +45,6 @@ interface DeclaredService {
   minContainers?: number;
   maxContainers?: number;
   objectStorageSize?: number;
-  envSecrets?: Record<string, string>;
   verticalAutoscaling?: {
     cpuMode?: string;
     minCpu?: number;
@@ -217,6 +221,7 @@ async function reconcileService(
   ctx: Context,
   declared: DeclaredService,
   actual: ServiceSummary,
+  { secrets, unreadable }: DeclaredSecrets,
 ): Promise<Action[]> {
   const actions: Action[] = [];
   const hostname = declared.hostname!;
@@ -291,34 +296,60 @@ async function reconcileService(
     }
   }
 
-  const secrets = declared.envSecrets ?? {};
-  const declaredKeys = Object.keys(secrets);
-  const currentUserData = declaredKeys.length > 0 ? await listUserData(ctx, actual.id) : [];
+  if (unreadable !== undefined) {
+    actions.push({
+      service: hostname,
+      kind: "drift:secret",
+      detail: `dotEnvSecrets not checked: ${unreadable}`,
+    });
+  }
+
+  const currentUserData = secrets.length > 0 ? await listUserData(ctx, actual.id) : [];
   if (currentUserData === null) {
     actions.push({
       service: hostname,
       kind: "secrets:unreadable",
       detail: "variables are not readable until the first deploy — declared secrets left as imported",
     });
-  } else if (declaredKeys.length > 0) {
+  } else {
     const existing = new Set(currentUserData.map((v) => v.key));
-    for (const key of declaredKeys) {
+    for (const secret of secrets) {
+      const { key } = secret;
       if (existing.has(key)) continue;
+      if ("problem" in secret) {
+        actions.push({
+          service: hostname,
+          kind: "drift:secret",
+          detail: `${key} is declared but missing, and not created: ${secret.problem}. Set it with \`zops env set ${key} - ${hostname} --sensitive\``,
+        });
+        continue;
+      }
       actions.push({
         service: hostname,
         kind: "secret:create",
         // The value is not printed: it is either a generated secret or a literal
         // one, and neither belongs in a plan an agent will paste somewhere.
         detail: `${key} is declared but missing`,
-        apply: async (c) => c.api.call("CreateUserData", {
-          path: { id: actual.id },
-          body: { key, content: secrets[key]!, isSensitive: true },
-        }),
+        apply: async (c) => createSecret(c, actual.id, key, secret.value),
       });
     }
   }
 
   return actions;
+}
+
+async function createSecret(ctx: Context, serviceId: string, key: string, content: string): Promise<unknown> {
+  try {
+    return await ctx.api.call("CreateUserData", {
+      path: { id: serviceId },
+      body: { key, content, sensitive: true },
+    });
+  } catch (err) {
+    if (!(err instanceof ZopsError)) throw err;
+    // The platform's own message may quote the rejected value, so only its code is passed on.
+    const code = /^[\w.-]+$/.test(err.code) ? err.code : "unknown error";
+    throw new ZopsError({ code: err.code, message: `the platform refused ${key} (${code})`, exitCode: err.exitCode });
+  }
 }
 
 const actionRow = (action: Action): { service: string; kind: string; detail: string } => ({
@@ -350,8 +381,13 @@ export const applyCommands: CommandSpec[] = [
              platform still expands \`<@generateRandomString(…)>\` and friends
   converge   min/max containers, vertical autoscaling, subdomain access,
              object storage size
-  create     declared \`envSecrets\` keys that are missing
-  report     everything else: a changed \`type\`, services nobody declared
+  create     declared secrets that are missing: sensitive \`vault\` entries,
+             \`dotEnvSecrets\` and \`envSecrets\`
+  report     everything else: a changed \`type\`, services nobody declared, a missing
+             secret whose value only an import can expand (\`<@…>\`)
+
+Not looked at: plain variables (\`vault\` without \`sensitive\`, \`dotEnvVariables\`,
+\`envVariables\`) of an existing service, and \`project.vault\`.
 
 Nothing is ever deleted, and an existing secret is never overwritten — re-applying a file
 with generated secrets does not rotate them out from under a running app. Use
@@ -406,9 +442,11 @@ Run it with --dry-run first: the plan is the same in both modes, only the execut
       }
 
       const declared = declaration.services ?? [];
+      const secrets = new Map<DeclaredService, DeclaredSecrets>();
       for (const service of declared) {
         if (!service.hostname) throw usage(`${file}: every service needs a hostname`);
         if (!service.type) throw usage(`${file}: service ${service.hostname} has no type`);
+        secrets.set(service, declaredSecrets(service, preprocessor));
       }
 
       // Resolving by explicit target first keeps the file's `project.name` from
@@ -480,9 +518,9 @@ Run it with --dry-run first: the plan is the same in both modes, only the execut
         });
       }
 
-      for (const service of declared) {
+      for (const [service, declaredHere] of secrets) {
         const found = existing.get(service.hostname!);
-        if (found) actions.push(...await reconcileService(ctx, service, found));
+        if (found) actions.push(...await reconcileService(ctx, service, found, declaredHere));
       }
 
       // Never deleted, only surfaced: an undeclared service is as likely to be
