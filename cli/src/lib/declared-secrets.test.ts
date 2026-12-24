@@ -46,6 +46,20 @@ test("dotEnv syntax upstream does not document is reported", () => {
   });
 });
 
+test("a quoted value that goes on to the next line makes the block unreadable, not a key of its rest", () => {
+  for (const start of ['A="ab', 'A="ab\\"cd', "A='ab"]) {
+    expect(declaredSecrets({ dotEnvSecrets: `${start}\nZm9vYmFy=="` }, false)).toEqual({
+      secrets: [],
+      unreadable: "line 1 is not a complete KEY=value pair",
+    });
+  }
+  expect(outcome({ dotEnvSecrets: 'A="x\\"y" # note\nB=2' })).toEqual({ A: "reported", B: "created" });
+});
+
+test("envIsolation among envSecrets is a setting, not a secret", () => {
+  expect(outcome({ envSecrets: { envIsolation: "none", K: "v" } })).toEqual({ K: "created" });
+});
+
 test.each([
   ["a list as vault", { vault: ["K"] }],
   ["a misspelt field", { vault: { K: { value: "v", sensitve: true } } }],

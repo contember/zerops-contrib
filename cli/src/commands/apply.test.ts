@@ -320,11 +320,15 @@ describe("declared secrets of an existing service", () => {
     expect(output).not.toContain("s3cret");
   });
 
-  test("a malformed vault entry stops the command without printing any of it", async () => {
-    // The comma ends the value, so the rest of the secret becomes a field name.
-    const { output, exitCode } = await apply("    vault:\n      API_KEY: { value: s3cret,s3cret-tail, sensitive: true }\n");
+  // The comma ends the value, so the rest of the secret becomes a field or a key of its own.
+  test.each([
+    "    vault:\n      API_KEY: { value: s3cret,s3cret-tail, sensitive: true }\n",
+    "    vault: { API_KEY: s3cret,s3cret_tail }\n",
+    "    envSecrets: { API_KEY: s3cret,s3cret_tail }\n",
+  ])("a secret split by a comma stops the command without printing any of it: %j", async (body) => {
+    const { output, exitCode } = await apply(body);
     expect(exitCode).toBe(2);
-    expect(output).toContain("API_KEY");
+    expect(output).toContain("service app: ");
     expect(output).not.toContain("s3cret");
     expect(writes).toEqual([]);
   });

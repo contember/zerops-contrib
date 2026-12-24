@@ -348,7 +348,7 @@ async function createSecret(ctx: Context, serviceId: string, key: string, conten
     if (!(err instanceof ZopsError)) throw err;
     // The platform's own message may quote the rejected value, so only its code is passed on.
     const code = /^[\w.-]+$/.test(err.code) ? err.code : "unknown error";
-    throw new ZopsError({ code: err.code, message: `the platform refused ${key} (${code})`, exitCode: err.exitCode });
+    throw new ZopsError({ code: err.code, message: `could not create ${key} (${code})`, exitCode: err.exitCode });
   }
 }
 

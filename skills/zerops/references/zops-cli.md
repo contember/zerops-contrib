@@ -164,8 +164,9 @@ Deliberate limits, because the alternative is worse than drift:
   would store the expression itself as the secret. Such a missing key is reported as `drift:secret`;
   set it with `zops env set KEY - <service> --sensitive`. The same goes for a value with `\`, `<`,
   `>` or `|` in a file with `#yamlPreprocessor=on`, an unquoted number, a `dotEnvSecrets` value with
-  quotes, a comment or outer spaces, and a key declared twice with different values. A
-  `dotEnvSecrets` block with a line that is not `KEY=value` is reported and not checked.
+  quotes, a comment or outer spaces, and a key declared twice with different values (in `vault`,
+  `dotEnvSecrets` or `envSecrets`). A `dotEnvSecrets` block with a line that is not `KEY=value` is
+  reported and not checked.
 - **`zops apply` in zops 0.4.3 and older** read only `envSecrets`, stored `<@…>` as literal text and
   sent the sensitive flag under a name the API does not have, so the keys it added are plain
   variables by the API's default. Check `SENSITIVE` in `zops env list`.
